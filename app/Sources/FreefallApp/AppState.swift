@@ -33,7 +33,7 @@ struct TaskRecord: Identifiable, Codable, Equatable {
     var landed: Bool { state == "done" }
 }
 
-enum ConnectionStatus: Equatable { case off, connecting, connected, unreachable(String) }
+enum ConnectionStatus: Equatable { case off, connecting, connected, unreachable(String), captureFailed }
 
 /// App-wide state. Settings persist in UserDefaults, history in Application
 /// Support, API keys in the Keychain (never in files).
@@ -87,6 +87,7 @@ final class AppState: ObservableObject {
     let defaults = UserDefaults.standard
     let overlay = OverlayController()
     let brain = BrainProcess()
+    let screenAccess = ScreenAccess()
     var pendingText: [String] = []
     var forcedMode: InputMode?
     var session: ClientSession?
@@ -344,6 +345,14 @@ final class AppState: ObservableObject {
             self.failPending(why)
             if self.closeOpenTasks() { HistoryStore.save(self.tasks) }
             if self.live { self.endLive(notify: false) }
+        }
+        s.events.captureFailed = { [weak self, weak s] issue in
+            guard let self, let s, self.session === s else { return }
+            self.resetSession(issue.message)
+            self.screenAccess.report(issue)
+            self.status = .captureFailed
+            self.brainNote = issue.message
+            self.overlay.model.showError(issue.message)
         }
         s.events.liveState = { [weak self, weak s] l in
             guard let self, let s, self.session === s else { return }
@@ -670,20 +679,13 @@ enum KeychainStore {
 
 /// Permission checks; none of these prompt.
 final class PermissionsModel: ObservableObject {
-    @Published var screen = CGPreflightScreenCaptureAccess()
     @Published var accessibility = AXIsProcessTrusted()
     @Published var microphone = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
     @Published var speech = SFSpeechRecognizer.authorizationStatus() == .authorized
     /// Push to talk needs both.
     var voice: Bool { microphone && speech }
-    var timer: Timer?
 
-    func poll() {
-        timer?.invalidate()
-        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.refresh() }
-    }
     func refresh() {
-        screen = CGPreflightScreenCaptureAccess()
         accessibility = AXIsProcessTrusted()
         microphone = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
         speech = SFSpeechRecognizer.authorizationStatus() == .authorized

@@ -148,6 +148,7 @@ struct SettingsView: View {
             case .connected: return ("已连接", P.landed)
             case .connecting: return ("连接中", P.hold)
             case .unreachable: return ("连接失败", P.cutaway)
+            case .captureFailed: return ("录屏失败", P.cutaway)
             case .off: return ("待命", P.ink3)
             }
         }()
@@ -218,7 +219,7 @@ struct SettingsView: View {
                 note("关闭时，小助手、提示条和弹窗不会出现在录屏里。")
             }
             Section(header: FormHeader("权限")) {
-                permissionRow("屏幕录制", CGPreflightScreenCaptureAccess(), "Privacy_ScreenCapture")
+                ScreenPermissionView(access: state.screenAccess)
                 permissionRow("辅助功能", AXIsProcessTrusted(), "Privacy_Accessibility")
                 permissionRow("输入监控", CGPreflightListenEventAccess(), "Privacy_ListenEvent")
                 permissionRow("麦克风", MicStreamer.permission == .authorized, "Privacy_Microphone")

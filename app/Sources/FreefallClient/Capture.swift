@@ -132,7 +132,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
             displayID = d.displayID
         }
         guard let scDisplay = content.displays.first(where: { $0.displayID == displayID }) ?? content.displays.first else {
-            throw NSError(domain: "Freefall", code: 1, userInfo: [NSLocalizedDescriptionKey: "no display to capture"])
+            throw Self.noDisplayError
         }
         fullDisplay = Displays.geometry(for: scDisplay.displayID)
         display = fullDisplay
@@ -172,6 +172,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         if stopped { stop() }  // stop() raced the asynchronous start
     }
 
+    static let noDisplayError = NSError(domain: "Freefall", code: 1, userInfo: [NSLocalizedDescriptionKey: "no display to capture"])
     static let stoppedError = NSError(domain: "Freefall", code: 3, userInfo: [NSLocalizedDescriptionKey: "capture stopped"])
 
     /// Set once by stop() (or when the bound process goes away); no frame is

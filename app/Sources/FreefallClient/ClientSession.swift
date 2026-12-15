@@ -39,6 +39,7 @@ public struct SessionEvents {
     public var commandDone: (WireCommand, ExecOutcome) -> Void = { _, _ in }
     public var safety: (SafetyEvent, Bool) -> Void = { _, _ in }  // (event, finished)
     public var frame: (CapturedFrame) -> Void = { _ in }
+    public var captureFailed: (ScreenIssue) -> Void = { _ in }
     public var liveState: (LiveState) -> Void = { _ in }
     public var liveTranscript: (LiveTranscript) -> Void = { _ in }
     public var liveActivity: (LiveActivity) -> Void = { _ in }
@@ -183,13 +184,17 @@ public final class ClientSession {
         capturing = true
         Task {
             do { try await c.start() } catch {
-                await MainActor.run {
-                    self.capturing = false
-                    self.events.log("capture failed: \(error.localizedDescription)")
-                }
+                await MainActor.run { self.captureDidFail(c, error: error) }
             }
         }
         watchTargetApp()
+    }
+
+    func captureDidFail(_ source: ScreenCapturer, error: Error) {
+        guard !stopped, capturer === source else { return }
+        capturing = false
+        events.log("capture failed: \(error.localizedDescription)")
+        events.captureFailed(ScreenIssue(error))
     }
 
     /// False when target-app capture refused (app not on screen yet) or the

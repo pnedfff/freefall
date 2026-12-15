@@ -158,7 +158,8 @@ enum AppWindows {
         var title = "Freefall"
         switch name {
         case "onboarding":
-            view = AnyView(OnboardingView(state: state, finish: onboardingDone))
+            let resume = state.defaults.bool(forKey: "resumeScreenSetup")
+            view = AnyView(OnboardingView(state: state, page: resume ? .screen : .microphone, finish: onboardingDone))
             style.insert(.fullSizeContentView)
         case "settings":
             view = AnyView(SettingsView(state: state))

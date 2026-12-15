@@ -34,7 +34,16 @@ struct OnboardingView: View {
         .background(P.surface)
         .ignoresSafeArea()
         .animation(Theme.Motion.soft, value: page)
-        .onAppear { perms.poll() }
+        .onAppear { perms.refresh() }
+        .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in
+            if page == .microphone || page == .accessibility { perms.refresh() }
+        }
+        // macOS may ask the user to quit and reopen while changing Screen Recording.
+        .onChange(of: page) { old, new in
+            if old == .screen || new == .screen {
+                state.defaults.set(new == .screen, forKey: "resumeScreenSetup")
+            }
+        }
         .onChange(of: granted) { _, g in
             if g, isPermissionPage {
                 let here = page
@@ -46,9 +55,8 @@ struct OnboardingView: View {
     var granted: Bool {
         switch page {
         case .microphone: return perms.voice
-        case .screen: return perms.screen
         case .accessibility: return perms.accessibility
-        case .model, .tryIt, .sayHi: return false
+        case .screen, .model, .tryIt, .sayHi: return false
         }
     }
 
@@ -80,8 +88,8 @@ struct OnboardingView: View {
             return Copy(title: "用普通话说指令", body: "点麦克风说话，语音只在这台 Mac 上转成文字草稿。核对后再提交，也可以直接打字。",
                         pane: "", waiting: "需要麦克风和语音识别两项权限；只在你点“授权语音”或第一次按住说话时询问。")
         case .screen:
-            return Copy(title: "允许查看屏幕", body: "执行指令时要录屏来识别屏幕内容，预演也一样。本机识屏只在这台 Mac 上处理；云模型可能把画面发给所选服务。",
-                        pane: "Privacy_ScreenCapture", waiting: "等待“屏幕录制”权限")
+            return Copy(title: "允许查看屏幕", body: "预演和执行指令都需要录屏。本机识屏只在这台 Mac 上处理画面；使用云模型时，画面可能发送给所选服务。",
+                        pane: "", waiting: "")
         case .accessibility:
             return Copy(title: "允许操作应用", body: "预演可以跳过。实际点击或输入需要辅助功能权限；后台模式不会因鼠标移动而停止。",
                         pane: "Privacy_Accessibility", waiting: "等待“辅助功能”权限")
@@ -147,10 +155,16 @@ struct OnboardingView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
+        } else if page == .screen {
+            ScreenPermissionView(access: state.screenAccess, next: next)
         } else {
             HStack(spacing: 10) {
-                Button("打开系统设置") { PermissionsModel.open(c.pane) }.buttonStyle(PrimaryButton())
-                Button("暂不") { next() }.buttonStyle(SecondaryButton())
+                if granted {
+                    Button("继续") { next() }.buttonStyle(PrimaryButton())
+                } else {
+                    Button("打开系统设置") { PermissionsModel.open(c.pane) }.buttonStyle(PrimaryButton())
+                    Button("暂不") { next() }.buttonStyle(SecondaryButton())
+                }
             }
             .padding(.bottom, 14)
             HStack(spacing: 6) {
@@ -260,6 +274,13 @@ struct OnboardingView: View {
             } else {
                 Button("开始预演") { state.runDemo() }.buttonStyle(PrimaryButton())
                     .disabled(state.demo == .running)
+                if state.status == .captureFailed {
+                    Button("检查录屏权限") {
+                        state.demo = .idle
+                        state.resetSession()
+                        page = .screen
+                    }.buttonStyle(SecondaryButton())
+                }
                 Button("跳过") { next() }.buttonStyle(SecondaryButton())
             }
         }

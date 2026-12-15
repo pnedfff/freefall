@@ -38,13 +38,17 @@ struct PopoverView: View {
     /// After the popover's window is key, so the draft can be edited and sent right away.
     func focusDraft() { DispatchQueue.main.async { askFocused = true } }
 
-    var failed: Bool { if case .unreachable = state.status { return true }; return false }
+    var failed: Bool {
+        if case .unreachable = state.status { return true }
+        return state.status == .captureFailed
+    }
 
     var statusText: (String, Color) {
         switch state.status {
         case .off: return ("待命", P.ink3)  // connects when something is asked
         case .connecting: return ("连接中", P.hold)
         case .unreachable: return ("连接失败", P.cutaway)
+        case .captureFailed: return ("录屏失败", P.cutaway)
         case .connected:
             let s = state.label
             return s == .idle ? ("就绪", P.landed) : (s.word, s.dot)
