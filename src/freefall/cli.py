@@ -40,6 +40,8 @@ def _config_from_args(args) -> Config:
         "pointer": getattr(args, "pointer", None),
     }
     cfg = load_config(getattr(args, "config", None), overrides)
+    if cfg.provider == "vision:zh":
+        cfg.decider, cfg.coordinate_space, cfg.pointer = "local", "pixels", ""
     if getattr(args, "exclude_app", None):
         cfg.exclude_bundle_ids = list(cfg.exclude_bundle_ids) + list(args.exclude_app)
     _apply_key_envs(cfg, getattr(args, "key_env", None))
@@ -48,7 +50,7 @@ def _config_from_args(args) -> Config:
 
 def _vendor_has_key(cfg: Config, spec: str) -> bool:
     vendor, rest = split_spec(spec)
-    if vendor in {"local", "heuristic", "none", "fake"}:
+    if vendor in {"local", "heuristic", "none", "fake", "vision"}:
         return True
     if vendor in {"openai", "openai-decisions", "decisions"}:
         return cfg.api_key("openai") is not None

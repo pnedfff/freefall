@@ -22,7 +22,7 @@ from ..clock import ActionTiming, SessionClock
 from ..commands import MUTATING, NORM1000, Command, LineParser, Rejected, coordinate_space, parse_line
 from ..decide import base as dq
 from ..decide.base import Decider
-from ..providers.base import Message, Provider
+from ..providers.base import Message, NoAction, Provider
 from ..safety.gate import SafetyGate, Verdict
 from ..safety.killswitch import KillSwitch
 from ..tasks import TaskStore
@@ -119,6 +119,7 @@ class Brain:
         pointer=None,
     ):
         self.provider = provider
+        self.single_step = getattr(provider, "single_step", False)
         # Pointer lane for `point "..."` lines; None = not available here.
         self.pointer = pointer
         self.decider = decider
@@ -257,7 +258,10 @@ class Brain:
         if assessment is None:
             context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
             assessment = asyncio.ensure_future(self.gate.assess(cmd, frame, context))
-        verdict: Verdict = await self.gate.finalize(cmd, await assessment)
+        verdict = await assessment
+        if self.single_step and cmd.verb in {"click", "type"} and verdict.action == "allow":
+            verdict = Verdict("confirm", "请核对目标后再操作")
+        verdict = await self.gate.finalize(cmd, verdict)
         timing.extra["verdict"] = verdict.action
         if verdict.risk is not None:
             timing.extra["risk"] = round(verdict.risk, 3)
@@ -437,7 +441,7 @@ class Brain:
         images = list(frames) + self.extra_images
         self.extra_images = []
         messages = [Message("system", system_prompt(self.space, pointer=self.pointer is not None)),
-                    Message("user", context)]
+                    Message("user", self.task if self.single_step else context)]
         self.print(
             f"turn {turn}: frame #{frame.seq} age {1000 * (request_t - obs_t):.0f} ms, "
             f"{frame.width}x{frame.height}, {len(frame.jpeg) // 1024} KB -> {self.provider.name}"
@@ -705,12 +709,24 @@ class Brain:
                 self._hold = None
             try:
                 n, stopped = await turn_task
+            except NoAction as exc:
+                result.status, result.summary = "stopped", str(exc)
+                break
             except Exception as exc:
                 result.status, result.error = "error", f"{type(exc).__name__}: {str(exc)[:300]}"
                 break
             result.commands += n
             if stopped and self.killswitch.stopped:
                 result.status, result.summary = "stopped", self.killswitch.reason or "stopped"
+                break
+            if self.single_step:
+                # A rejected or stale command must never be replayed on a later screen.
+                if (not self._done_summary or n != 2 or len(self.timings) != 2
+                        or any(t.extra.get("error") or t.extra.get("verdict") == "deny" for t in self.timings)):
+                    result.status, result.summary = "stopped", "操作未完成，请核对画面后重试。"
+                else:
+                    prefix = "预演，未执行：" if self.cfg.dry_run else "已派发，请核对结果："
+                    result.status, result.summary = "done", prefix + self._done_summary
                 break
             if self._done_summary is not None:
                 summary = self._done_summary

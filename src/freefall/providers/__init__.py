@@ -27,6 +27,7 @@ VENDORS: dict[str, str] = {
     "ollama": "openai_compatible",
     "lmstudio": "openai_compatible",
     "vllm": "openai_compatible",
+    "vision": "vision",
     "fake": "fake",
 }
 

@@ -127,13 +127,13 @@ public enum BuddyState: String, CaseIterable, Sendable {
     public var word: String {
         switch self {
         case .idle: return ""
-        case .listening: return "Listening"
-        case .thinking: return "Thinking"
-        case .working: return "Working"
-        case .waiting: return "Waiting for you"
-        case .paused: return "Paused"
-        case .error: return "Error"
-        case .done: return "Done"
+        case .listening: return "聆听中"
+        case .thinking: return "识别中"
+        case .working: return "处理中"
+        case .waiting: return "等待确认"
+        case .paused: return "已暂停"
+        case .error: return "出错了"
+        case .done: return "已完成"
         }
     }
 

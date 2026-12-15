@@ -1,11 +1,12 @@
 import FreefallClient
 import FreefallCore
+import Speech
 import SwiftUI
 
 /// Settings: 700 x 520, sidebar + grouped forms.
 struct SettingsView: View {
     enum Pane: String, CaseIterable, Identifiable {
-        case general = "General", voice = "Voice", models = "Models", safety = "Safety", shortcuts = "Shortcuts", privacy = "Privacy", about = "About"
+        case general = "通用", voice = "语音", models = "模型", safety = "安全", shortcuts = "快捷键", privacy = "隐私", about = "关于"
         var id: String { rawValue }
         var icon: (String, Color) {
             switch self {
@@ -21,13 +22,13 @@ struct SettingsView: View {
     }
 
     @ObservedObject var state: AppState
-    @State var pane: Pane? = .general
+    @ViewState var pane: Pane? = .general
 
     var body: some View {
         NavigationSplitView {
             List(Pane.allCases, selection: $pane) { p in
                 Label {
-                    Text(p.rawValue).font(T.body)
+                    Text(p.rawValue).font(T.body).foregroundStyle(pane == p ? Color.white : P.ink)
                 } icon: {
                     Image(systemName: p.icon.0).font(.system(size: 10, weight: .semibold)).foregroundStyle(.white)
                         .frame(width: 20, height: 20)
@@ -60,24 +61,20 @@ struct SettingsView: View {
         .frame(width: 700, height: 520)
     }
 
+    /// Wrapping secondary text under a control.
+    func note(_ text: String) -> some View {
+        Text(text).font(T.callout).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)
+    }
+
     var general: some View {
         Form {
-            Section(header: FormHeader("Behaviour")) {
-                LabeledContent("Input mode") {
+            Section(header: FormHeader("行为")) {
+                LabeledContent("模式") {
                     ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent).frame(width: 250)
                 }
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack {
-                        Text("Speed")
-                        Spacer()
-                        Text("Careful").font(T.caption).foregroundStyle(P.ink3)
-                        Slider(value: $state.speed, in: 0...1, step: 0.5).frame(width: 150)
-                        Text("Fast").font(T.caption).foregroundStyle(P.ink3)
-                    }
-                    Text("Careful waits for the screen to settle after every step.").font(T.callout).foregroundStyle(P.ink2)
-                }
-                Toggle("Show the buddy", isOn: $state.showBuddy)
-                Toggle("Follow my cursor when idle", isOn: $state.followCursor)
+                note(state.mode.note + "每次启动都从预演开始。")
+                Toggle("显示屏幕上的小助手", isOn: $state.showBuddy)
+                Toggle("空闲时跟随鼠标指针", isOn: $state.followCursor)
             }
             safetySection
             brainSection
@@ -85,51 +82,55 @@ struct SettingsView: View {
     }
 
     var safetySection: some View {
-        Section(header: FormHeader("Safety")) {
-            Toggle("Confirm before sending, deleting or paying", isOn: $state.confirmRisky)
-            Stepper(value: $state.countdown, in: 1...10) {
-                HStack { Text("Countdown"); Spacer(); Text("\(state.countdown) s").font(T.mono.monospacedDigit()).foregroundStyle(P.ink2) }
-            }
+        Section(header: FormHeader("安全")) {
+            note("本机识屏在实际点击和输入前会再次确认。超时自动取消。支付、删除、发送等重要操作请手动完成。")
             Toggle(isOn: $state.driveConsent) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Allow Drive mode")
-                    Text("Drive uses your real mouse and keyboard. Press Esc twice to stop.").font(T.callout).foregroundStyle(P.ink2)
+                    Text("允许前台模式")
+                    note("前台模式使用你的真实鼠标和键盘。连按两次 Esc 停止。")
                 }
             }
-            LabeledContent("Stop") { Text("Esc twice, always on").foregroundStyle(P.ink2) }
+            LabeledContent("停止") { Text("连按两次 Esc（需输入监控权限）").foregroundStyle(P.ink2) }
         }
     }
 
+    /// What the picked model needs and where the screen goes.
+    var modelNote: String {
+        let hint = LocalVision.hint(provider: state.provider)
+        if LocalVision.isLocal(state.provider) {
+            return "\(hint)能做的事：\(LocalVision.examples.joined(separator: "、"))，每次一个动作。"
+        }
+        if LocalVision.scripted(provider: state.provider) { return hint }
+        return "云模型：执行时屏幕画面可能发送到 \(state.provider)。\(hint)"
+    }
+
     var brainSection: some View {
-        Section(header: FormHeader("Brain")) {
-            LabeledContent("Brain") {
+        Section(header: FormHeader("模型与服务")) {
+            LabeledContent("模型") {
+                HStack {
+                    Picker("", selection: Binding(get: { state.provider }, set: { state.selectProvider($0) })) {
+                        ForEach(LocalVision.providerNames, id: \.self) { Text($0).tag($0) }
+                    }.labelsHidden().frame(width: 110)
+                    TextField("", text: $state.model).font(T.mono).textFieldStyle(.roundedBorder).frame(width: 130)
+                        .disabled(LocalVision.isLocal(state.provider))
+                        .onSubmit { state.brainSettingsChanged() }
+                }
+            }
+            note(modelNote)
+            LabeledContent("服务地址") {
                 HStack(spacing: 8) {
                     statusDot
                     TextField("", text: $state.brainURL).font(T.mono).textFieldStyle(.roundedBorder).frame(width: 230)
-                    if case .unreachable = state.status { Button("Retry") { state.connect() } }
+                    if case .unreachable = state.status { Button("重置连接") { state.resetSession() } }
                 }
             }
-            if let note = state.brainNote {
-                Text(note).font(T.callout).foregroundStyle(P.ink2).textSelection(.enabled)
-            }
-            Toggle(isOn: $state.autoStartBrain) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Start the brain automatically")
-                    Text("When nothing answers at a local brain URL, Freefall starts one with your model and keys.")
-                        .font(T.callout).foregroundStyle(P.ink2)
-                }
-            }
-            LabeledContent("Provider and model") {
-                HStack {
-                    Picker("", selection: Binding(get: { state.provider }, set: { name in
-                        state.provider = name
-                        state.model = BrainLaunch.provider(named: name).defaultModel
-                        state.brainSettingsChanged()
-                    })) {
-                        ForEach(BrainLaunch.providers, id: \.name) { Text($0.name).tag($0.name) }
-                    }.labelsHidden().frame(width: 110)
-                    TextField("", text: $state.model).font(T.mono).textFieldStyle(.roundedBorder).frame(width: 130)
-                        .onSubmit { state.brainSettingsChanged() }
+            if let why = state.brainNote { note(why).textSelection(.enabled) }
+            if !LocalVision.isLocal(state.provider) {
+                Toggle(isOn: $state.autoStartBrain) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("自动启动本机服务")
+                        note("本机地址没有服务应答时，Freefall 用所选模型和密钥启动一个。")
+                    }
                 }
             }
         }
@@ -138,73 +139,84 @@ struct SettingsView: View {
     var statusDot: some View {
         let (text, color): (String, Color) = {
             switch state.status {
-            case .connected: return ("Connected", P.landed)
-            case .connecting: return ("Connecting", P.hold)
-            case .unreachable: return ("Not reachable", P.cutaway)
-            case .off: return ("Not connected", P.ink3)
+            case .connected: return ("已连接", P.landed)
+            case .connecting: return ("连接中", P.hold)
+            case .unreachable: return ("连接失败", P.cutaway)
+            case .off: return ("待命", P.ink3)
             }
         }()
         return HStack(spacing: 5) {
             Circle().fill(color).frame(width: 6, height: 6)
-            Text(text).font(T.caption).foregroundStyle(P.ink2)
+            Text(text).font(T.caption).foregroundStyle(P.ink2).fixedSize()
         }
     }
 
-    @State var keyDraft = ""
-    @State var keyAccount = "OPENAI_API_KEY"
-    @State var keySaved = false
-    @State var replacing = false
-    @State var saveFailed = false
+    @ViewState var keyDraft = ""
+    @ViewState var keyAccount = "OPENAI_API_KEY"
+    @ViewState var keySaved = false
+    @ViewState var replacing = false
+    @ViewState var saveFailed = false
 
     var models: some View {
         Form {
             brainSection
-            Section(header: FormHeader("API keys")) {
-                Picker("Key", selection: $keyAccount) {
-                    ForEach(BrainLaunch.keyAccounts, id: \.self) { Text($0).font(T.mono) }
-                }
-                .onChange(of: keyAccount) { _, _ in
-                    replacing = false
-                    saveFailed = false
-                    keyDraft = ""
-                }
-                if KeychainStore.has(account: keyAccount) && !replacing {
-                    LabeledContent("Saved in Keychain") {
-                        Button("Replace") { replacing = true }
-                    }
+            Section(header: FormHeader("API 密钥")) {
+                if LocalVision.isLocal(state.provider) {
+                    // Nothing here asks the Keychain while the local provider is picked.
+                    note("本机识屏不需要密钥，也不会读取钥匙串。选了云模型后，在这里填它的密钥。")
                 } else {
-                    HStack {
-                        SecureField("Paste the key", text: $keyDraft)
-                        Button("Save") {
-                            saveFailed = !KeychainStore.save(keyDraft.trimmingCharacters(in: .whitespacesAndNewlines), account: keyAccount)
-                            guard !saveFailed else { return }
-                            replacing = false
-                            keyDraft = ""
-                            keySaved.toggle()
-                            state.brainSettingsChanged()
-                        }.disabled(keyDraft.isEmpty)
-                    }
+                    apiKeys
                 }
-                if saveFailed { Text("Could not save to Keychain. Try again.").foregroundStyle(.red) }
-                Text("Keys stay in your login Keychain. Freefall hands them to the brain it starts on this Mac; they are never written to files. A brain you start yourself reads environment variables.")
-                    .font(T.callout).foregroundStyle(P.ink2)
             }
             .id(keySaved)
         }
+    }
+
+    @ViewBuilder var apiKeys: some View {
+        Picker("密钥", selection: $keyAccount) {
+            ForEach(BrainLaunch.keyAccounts, id: \.self) { Text($0).font(T.mono) }
+        }
+        .onChange(of: keyAccount) { _, _ in
+            replacing = false
+            saveFailed = false
+            keyDraft = ""
+        }
+        if KeychainStore.has(account: keyAccount) && !replacing {
+            LabeledContent("已存入钥匙串") {
+                Button("更换") { replacing = true }
+            }
+        } else {
+            HStack {
+                SecureField("粘贴密钥", text: $keyDraft)
+                Button("保存") {
+                    saveFailed = !KeychainStore.save(keyDraft.trimmingCharacters(in: .whitespacesAndNewlines), account: keyAccount)
+                    guard !saveFailed else { return }
+                    replacing = false
+                    keyDraft = ""
+                    keySaved.toggle()
+                    state.brainSettingsChanged()
+                }.disabled(keyDraft.isEmpty)
+            }
+        }
+        if saveFailed { Text("没能存入钥匙串，请再试一次。").foregroundStyle(.red) }
+        note("密钥只保存在登录钥匙串里，不写入文件。Freefall 只把它交给自己在这台 Mac 上启动的服务；你自己启动的服务读取环境变量。")
     }
 
     var safety: some View { Form { safetySection } }
 
     var privacy: some View {
         Form {
-            Section(header: FormHeader("What the model sees")) {
-                Toggle("Let the model see Freefall", isOn: $state.letModelSeeFreefall)
-                Text("Off: the buddy, pills and popover are hidden from screen capture.").font(T.callout).foregroundStyle(P.ink2)
+            Section(header: FormHeader("屏幕画面")) {
+                note("发出指令后才连接并开始录屏，预演也会录屏。本机识屏每条指令单独连接，画面只在这台 Mac 上处理，指令结束就断开并停止录屏；云模型在连接期间持续录屏，画面可能发送到所选服务。")
+                Toggle("让模型看到 Freefall 自己", isOn: $state.letModelSeeFreefall)
+                note("关闭时，小助手、提示条和弹窗不会出现在录屏里。")
             }
-            Section(header: FormHeader("Permissions")) {
-                permissionRow("Screen Recording", CGPreflightScreenCaptureAccess(), "Privacy_ScreenCapture")
-                permissionRow("Accessibility", AXIsProcessTrusted(), "Privacy_Accessibility")
-                permissionRow("Microphone", MicStreamer.permission == .authorized, "Privacy_Microphone")
+            Section(header: FormHeader("权限")) {
+                permissionRow("屏幕录制", CGPreflightScreenCaptureAccess(), "Privacy_ScreenCapture")
+                permissionRow("辅助功能", AXIsProcessTrusted(), "Privacy_Accessibility")
+                permissionRow("输入监控", CGPreflightListenEventAccess(), "Privacy_ListenEvent")
+                permissionRow("麦克风", MicStreamer.permission == .authorized, "Privacy_Microphone")
+                permissionRow("语音识别", SFSpeechRecognizer.authorizationStatus() == .authorized, "Privacy_SpeechRecognition")
             }
         }
     }
@@ -213,27 +225,34 @@ struct SettingsView: View {
         LabeledContent(name) {
             HStack {
                 Image(systemName: ok ? "checkmark.circle.fill" : "circle").foregroundStyle(ok ? P.landed : P.ink3)
-                Button("Open") { PermissionsModel.open(pane) }
+                Button("打开") { PermissionsModel.open(pane) }
             }
         }
     }
 
     var shortcuts: some View {
         Form {
-            Section(header: FormHeader("Keys")) {
-                LabeledContent("Push to talk") { Keycap(text: "⌃Space") }
-                LabeledContent("Stop everything") { Keycap(text: "Esc Esc") }
-                LabeledContent("Confirm / cancel") { HStack { Keycap(text: "Return"); Keycap(text: "Esc") } }
+            Section(header: FormHeader("按键")) {
+                LabeledContent("按住说话") { Keycap(text: TalkKey.label) }
+                LabeledContent("提交草稿") { Keycap(text: "Return") }
+                LabeledContent("全部停止") { Keycap(text: "Esc Esc") }
+                LabeledContent("取消待确认的操作") { Keycap(text: "Esc") }
+                note(state.hotkeyNote ?? "按住 \(TalkKey.label) 说话，松开后文字出现在菜单栏弹窗的草稿里；核对后按回车提交。也可以点弹窗里的麦克风。")
             }
         }
     }
 
     var voice: some View {
         Form {
-            Section(header: FormHeader("Voice")) {
-                LabeledContent("Microphone") { Text("System default").foregroundStyle(P.ink2) }
-                LabeledContent("Format") { Text("24 kHz mono, 40 ms chunks").font(T.mono).foregroundStyle(P.ink2) }
-                Text("The microphone opens only while you hold the talk keys.").font(T.callout).foregroundStyle(P.ink2)
+            Section(header: FormHeader("语音")) {
+                LabeledContent("识别") { Text("普通话（zh-CN），仅设备端").foregroundStyle(P.ink2) }
+                LabeledContent("麦克风") { Text("系统默认").foregroundStyle(P.ink2) }
+                LabeledContent("单次最长") { Text("\(Int(Dictation.maxSeconds)) 秒").foregroundStyle(P.ink2) }
+                note("只有按住 \(TalkKey.label) 或点麦克风时才打开麦克风。语音在这台 Mac 上转成文字、填进草稿，由你修改并确认后才发送。")
+                note("没有授权，或这台 Mac 不支持设备端普通话识别时，语音不可用，可直接打字。权限只在你按住说话、点麦克风或在引导里点“授权语音”时询问。")
+            }
+            Section(header: FormHeader("实时模式")) {
+                note("仅云模型可用，需在弹窗里手动打开。打开后麦克风音频和屏幕画面会持续发送给所选服务；本机识屏没有实时模式。")
             }
         }
     }
@@ -245,7 +264,7 @@ struct SettingsView: View {
                     DropMark(size: 36)
                     VStack(alignment: .leading) {
                         Text("Freefall").font(T.title)
-                        Text("Version \(Freefall.version). Open source, model-agnostic.").font(T.callout).foregroundStyle(P.ink2)
+                        Text("版本 \(Freefall.version)。开源，可更换模型。").font(T.callout).foregroundStyle(P.ink2)
                     }
                 }
             }

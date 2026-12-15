@@ -32,6 +32,8 @@ public enum BrainLaunch {
                  defaultModel: "claude-haiku-5-5", keyHint: "console.anthropic.com/settings/keys"),
         Provider(name: "Gemini", vendor: "gemini", keyAccount: "GEMINI_API_KEY",
                  defaultModel: "gemini-3.1-flash-lite", keyHint: "aistudio.google.com/apikey"),
+        Provider(name: "本机识屏", vendor: "vision", keyAccount: nil,
+                 defaultModel: "zh", keyHint: "在 Mac 上识别中英文，一次一条口令，无需密钥"),
         Provider(name: "Local", vendor: "ollama", keyAccount: nil,
                  defaultModel: "qwen2.5vl:7b", keyHint: "Runs on this Mac with Ollama, no key needed"),
         Provider(name: "Demo", vendor: "fake", keyAccount: nil,
@@ -48,6 +50,7 @@ public enum BrainLaunch {
     /// "OpenRouter" + "google/gemini-3.1-flash-lite" -> "openrouter:google/gemini-3.1-flash-lite".
     public static func spec(provider name: String, model: String) -> String {
         let p = provider(named: name)
+        if p.vendor == "vision" { return "vision:zh" }
         let m = model.trimmingCharacters(in: .whitespacesAndNewlines)
         return "\(p.vendor):\(m.isEmpty ? p.defaultModel : m)"
     }
@@ -56,7 +59,9 @@ public enum BrainLaunch {
     public static func localEndpoint(_ urlString: String) -> (host: String, port: Int)? {
         guard let u = URL(string: urlString), let host = u.host?.lowercased(),
               ["127.0.0.1", "localhost", "::1"].contains(host) else { return nil }
-        return (host == "localhost" ? "127.0.0.1" : host, u.port ?? 8765)
+        let port = u.port ?? 8765
+        guard (1...65535).contains(port) else { return nil }
+        return (host == "localhost" ? "127.0.0.1" : host, port)
     }
 
     /// Where `make app` / `scripts/install.sh` recorded the brain.
@@ -91,6 +96,9 @@ public enum BrainLaunch {
                                exists: (String) -> Bool) throws -> Command {
         let serve = ["-m", "freefall.cli", "serve", "--host", host, "--port", String(port), "--provider", providerSpec]
         let nearRoot = rootNextTo(bundlePath: bundlePath)
+        if providerSpec == "vision:zh", exists(nearRoot + "/.venv/bin/python") {
+            return Command(executable: nearRoot + "/.venv/bin/python", arguments: serve + ["--decider", "local"])
+        }
         let roots = [install?.root, nearRoot].compactMap { $0 }.filter { exists($0 + "/pyproject.toml") }
         let pythons = [install?.python] + roots.map { $0 + "/.venv/bin/python" }
         if let py = pythons.compactMap({ $0 }).first(where: exists) {

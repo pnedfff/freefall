@@ -9,7 +9,7 @@
 	<key>CFBundleExecutable</key>
 	<string>Freefall</string>
 	<key>CFBundleIdentifier</key>
-	<string>ai.freefall.app</string>
+	<string>io.github.pnedfff.freefall</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
@@ -31,13 +31,15 @@
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 	<key>NSScreenCaptureUsageDescription</key>
-	<string>Freefall looks at your screen so it can see what you ask about and check its own work.</string>
+	<string>Freefall 在执行指令时录屏，用来定位屏幕上的文字；预演模式也会录屏。</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Freefall listens while you hold the talk key so you can ask for things with your voice.</string>
+	<string>只有在你按住说话键、点麦克风或打开实时模式时，Freefall 才使用麦克风。</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Freefall 在这台 Mac 上把你说的普通话转成文字草稿（设备端识别），发送前可以修改。</string>
 	<key>NSAppleEventsUsageDescription</key>
-	<string>Freefall uses Apple Events to control apps on your Mac when you ask it to.</string>
+	<string>Freefall 在你要求时通过 Apple 事件操作 Mac 上的应用。</string>
 	<key>NSAccessibilityUsageDescription</key>
-	<string>Freefall uses Accessibility to press buttons and type in apps for you, and to stop the moment you touch the mouse or keyboard.</string>
+	<string>Freefall 用“辅助功能”替你在应用里点击和输入，前台模式支持手动接管。</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>MIT License</string>
 </dict>

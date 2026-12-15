@@ -33,6 +33,10 @@ __all__ = [
 ]
 
 
+class NoAction(Exception):
+    """A user-readable reason to stop rather than guess or retry."""
+
+
 class ProviderError(RuntimeError):
     """Raised for HTTP or protocol errors. Message must not contain secrets."""
 

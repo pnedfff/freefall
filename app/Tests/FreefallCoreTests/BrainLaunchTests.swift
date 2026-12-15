@@ -12,6 +12,17 @@ import Testing
         #expect(BrainLaunch.provider(named: "Demo").keyAccount == nil)
     }
 
+    @Test func localVisionUsesThisCheckoutAndLocalDecider() throws {
+        let spec = BrainLaunch.spec(provider: "本机识屏", model: "previous-model")
+        #expect(spec == "vision:zh")
+        #expect(BrainLaunch.provider(named: "本机识屏").keyAccount == nil)
+        let cmd = try BrainLaunch.command(install: .init(python: "/other/python"), bundlePath: app,
+                                         uvCandidates: [], host: "127.0.0.1", port: 8765, providerSpec: spec,
+                                         exists: { _ in true })
+        #expect(cmd.executable == "/src/freefall/.venv/bin/python")
+        #expect(cmd.arguments.suffix(4) == ["--provider", "vision:zh", "--decider", "local"])
+    }
+
     @Test func demoModelAlwaysGetsADryRun() {
         // Demo picked with Drive allowed: the scripted click and typing must stay a dry run.
         for requested in InputMode.allCases {

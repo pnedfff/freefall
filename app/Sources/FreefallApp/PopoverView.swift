@@ -7,15 +7,18 @@ struct PopoverView: View {
     @ObservedObject var state: AppState
     var openSettings: () -> Void = {}
     var openHistory: () -> Void = {}
+    /// Return or 发送. The app delegate hands the focus back first when the talk key opened the popover.
+    var submit: ((String) -> Void)? = nil
     @FocusState var askFocused: Bool
 
     var body: some View {
         VStack(spacing: 0) {
             header.padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 10)
-            if let note = state.brainNote, state.status != .connected {
+            if let note = state.brainNote, state.status == .connecting || failed {
                 brainProblem(note).padding(.horizontal, 14).padding(.bottom, 10)
             }
             askField.padding(.horizontal, 14)
+            voiceHint.padding(.horizontal, 14).padding(.top, 7)
             mode.padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 12)
             if let t = state.current {
                 Divider().overlay(P.hairline)
@@ -28,23 +31,29 @@ struct PopoverView: View {
         }
         .frame(width: 360)
         .background(P.surface.opacity(Theme.Accessibility.reduceTransparency ? 1 : 0))
+        .onAppear(perform: focusDraft)
+        .onChange(of: state.draftFocus) { _, _ in focusDraft() }
     }
+
+    /// After the popover's window is key, so the draft can be edited and sent right away.
+    func focusDraft() { DispatchQueue.main.async { askFocused = true } }
+
+    var failed: Bool { if case .unreachable = state.status { return true }; return false }
 
     var statusText: (String, Color) {
         switch state.status {
-        case .off: return ("Not connected", P.ink3)
-        case .connecting: return ("Connecting", P.hold)
-        case .unreachable: return ("Not reachable", P.cutaway)
+        case .off: return ("待命", P.ink3)  // connects when something is asked
+        case .connecting: return ("连接中", P.hold)
+        case .unreachable: return ("连接失败", P.cutaway)
         case .connected:
             let s = state.label
-            return s == .idle ? ("Ready", P.landed) : (s.word, s.dot)
+            return s == .idle ? ("就绪", P.landed) : (s.word, s.dot)
         }
     }
 
     /// Why the brain is not there, in plain words, with a retry.
     func brainProblem(_ note: String) -> some View {
-        let failed: Bool = { if case .unreachable = state.status { return true }; return false }()
-        return HStack(alignment: .top, spacing: 8) {
+        HStack(alignment: .top, spacing: 8) {
             if failed {
                 Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 11)).foregroundStyle(P.cutaway)
             } else {
@@ -53,7 +62,7 @@ struct PopoverView: View {
             Text(note).font(T.callout).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
             Spacer(minLength: 0)
-            if failed { Button("Retry") { state.connect() }.buttonStyle(LinkButton()) }
+            if failed { Button("返回") { state.resetSession() }.buttonStyle(LinkButton()) }
         }
         .accessibilityElement(children: .combine)
     }
@@ -72,8 +81,16 @@ struct PopoverView: View {
                 Image(systemName: "gearshape").font(.system(size: 13)).foregroundStyle(P.ink2).frame(width: 24, height: 24)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Settings")
+            .accessibilityLabel("设置")
         }
+    }
+
+    var draftEmpty: Bool { state.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    /// The only way a request leaves the draft: Return in the field or the 发送 button.
+    func send() {
+        guard !draftEmpty else { return }
+        if let submit { submit(state.draft) } else { state.ask(state.draft) }
     }
 
     var askField: some View {
@@ -88,69 +105,96 @@ struct PopoverView: View {
                 .frame(width: 28, height: 28)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(state.listening ? "Stop listening" : "Talk")
-            TextField("Ask Freefall to do something", text: $state.draft)
+            .accessibilityLabel(state.listening ? "停止收音" : "说话")
+            TextField("说一句或输入指令", text: $state.draft, axis: .vertical)
+                .lineLimit(1...4)
                 .textFieldStyle(.plain)
                 .font(T.body)
                 .foregroundStyle(P.ink)
                 .focused($askFocused)
-                .onSubmit { state.ask(state.draft) }
-            Keycap(text: "⌃Space")
+                .onSubmit(send)
+                .accessibilityLabel("指令草稿")
+            Button(state.effectiveMode == .dryRun ? "预演" : "执行", action: send).buttonStyle(PrimaryButton())
+                .disabled(draftEmpty).opacity(draftEmpty ? 0.45 : 1)
         }
         .padding(.leading, 6)
-        .padding(.trailing, 8)
-        .frame(height: 40)
+        .padding(.trailing, 6)
+        .padding(.vertical, 6)
+        .frame(minHeight: 40)
         .background(RoundedRectangle(cornerRadius: Theme.Radius.field).fill(P.surfaceSunken))
         .overlay(RoundedRectangle(cornerRadius: Theme.Radius.field).stroke(askFocused ? P.canopy.opacity(0.6) : P.hairline, lineWidth: askFocused ? 1.5 : 0.5))
     }
 
-    /// Live: always-on voice + screen session (README: Live mode).
+    /// Under the field: what voice input just said, a talk-key warning, or how to use it.
+    var voiceHint: some View {
+        HStack(alignment: .top, spacing: 6) {
+            Keycap(text: TalkKey.label, lit: state.listening).fixedSize()
+            Text(state.voiceNote ?? (state.listening ? "正在听，松开（或再点麦克风）结束，最长 \(Int(Dictation.maxSeconds)) 秒。"
+                : state.hotkeyNote ?? "按住说话，松开修改，回车提交。"))
+                .font(T.callout).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 2)
+            Spacer(minLength: 0)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    /// Live: always-on voice + screen session (README: Live mode). Cloud models only.
     var liveToggle: some View {
         HStack(spacing: 8) {
             Circle().fill(state.live ? P.canopy : P.ink3).frame(width: 6, height: 6)
             VStack(alignment: .leading, spacing: 1) {
-                Text("Live").font(T.label).foregroundStyle(P.ink)
-                Text(state.live ? (state.liveDetail ?? "Listening and watching") : "Talk while it watches and acts")
-                    .font(T.caption).foregroundStyle(P.ink2).lineLimit(1)
+                Text("实时模式").font(T.label).foregroundStyle(P.ink)
+                Text(state.live ? (state.liveDetail ?? "正在听并看屏幕") : "持续收音并看屏幕，音频和画面发给云模型")
+                    .font(T.caption).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)
             }
             Spacer()
             Toggle("", isOn: Binding(get: { state.live }, set: { state.setLive($0) }))
                 .toggleStyle(.switch).controlSize(.small).labelsHidden()
-                .accessibilityLabel("Live mode")
+                .accessibilityLabel("实时模式")
         }
+    }
+
+    /// Where the screen goes with the picked model.
+    var modelNote: String {
+        if LocalVision.isLocal(state.provider) { return "本机识屏 · 一次一条口令" }
+        if state.provider == "Local" { return "Ollama · 请确认模型和服务地址。" }
+        if LocalVision.scripted(provider: state.provider) { return "演示模型：按固定脚本走，始终是预演。" }
+        return "云模型 \(state.provider)：执行时屏幕画面可能发送到该服务。"
     }
 
     var mode: some View {
         VStack(alignment: .leading, spacing: 7) {
-            liveToggle.padding(.bottom, 3)
+            if LocalVision.allowsLive(provider: state.provider) { liveToggle.padding(.bottom, 3) }
             ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent)
-            Text(BrainLaunch.provider(named: state.provider).scripted
-                 ? "The Demo model always runs as a dry run: it plans and clicks nothing."
-                 : state.mode.note).font(T.callout).foregroundStyle(P.ink2)
+            Text(LocalVision.scripted(provider: state.provider) ? InputMode.dryRun.note : state.mode.note)
+                .font(T.callout).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)
                 .animation(Theme.Motion.snappy, value: state.mode)
+            if !LocalVision.isLocal(state.provider) {
+                Text(modelNote).font(T.callout).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 
     func now(_ t: TaskRecord) -> some View {
         TimelineView(.periodic(from: .now, by: 0.25)) { ctx in
             VStack(alignment: .leading, spacing: 8) {
-                SectionHeader(text: "Now")
+                SectionHeader(text: "正在进行")
                 VStack(alignment: .leading, spacing: 0) {
                     HStack {
-                        Text(t.title).font(T.headline).foregroundStyle(P.ink).lineLimit(1)
+                        Text(t.title).font(T.headline).foregroundStyle(P.ink).lineLimit(2)
                         Spacer()
                         Text(elapsed(t.duration)).font(T.mono.monospacedDigit()).foregroundStyle(P.ink2)
                         Button { state.stop() } label: {
                             HStack(spacing: 4) {
                                 RoundedRectangle(cornerRadius: 1.5).fill(P.cutaway).frame(width: 7, height: 7)
-                                Text("Stop").font(T.label).foregroundStyle(P.ink)
+                                Text("停止").font(T.label).foregroundStyle(P.ink)
                             }
                             .padding(.horizontal, 7).frame(height: 22)
                             .background(Capsule().fill(P.surface))
                             .overlay(Capsule().stroke(P.hairlineStrong, lineWidth: 0.5))
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("Stop task")
+                        .accessibilityLabel("停止任务")
                     }
                     .padding(.bottom, 8)
                     ZStack(alignment: .topLeading) {
@@ -177,31 +221,56 @@ struct PopoverView: View {
                 .foregroundStyle(s.status == .todo ? P.ink3 : P.ink).lineLimit(1)
             Spacer()
             if s.status == .waiting {
-                Text("in \(state.countdown) s").font(T.mono).foregroundStyle(P.hold)
+                Text("\(state.countdown) 秒后").font(T.mono).foregroundStyle(P.hold)
             } else if s.totalMs > 0 {
-                Text(String(format: "%.1f s", s.totalMs / 1000)).font(T.mono.monospacedDigit()).foregroundStyle(P.ink3)
+                Text(String(format: "%.1f 秒", s.totalMs / 1000)).font(T.mono.monospacedDigit()).foregroundStyle(P.ink3)
             }
         }
         .frame(height: 24)
         .accessibilityElement(children: .combine)
-        .accessibilityValue("\(s.status.rawValue), \(String(format: "%.1f", s.totalMs / 1000)) seconds")
+        .accessibilityValue("\(s.status.rawValue)，\(String(format: "%.1f", s.totalMs / 1000)) 秒")
     }
 
     var recent: some View {
         VStack(alignment: .leading, spacing: 6) {
-            SectionHeader(text: "Recent", trailing: AnyView(Button("See all", action: openHistory).buttonStyle(LinkButton())))
-            if state.recent.isEmpty {
-                Text("Nothing yet. Ask for something above.").font(T.callout).foregroundStyle(P.ink2).frame(height: 26)
+            if state.recent.isEmpty && LocalVision.isLocal(state.provider) {
+                SectionHeader(text: "试一句")
+                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 6) {
+                    ForEach(LocalVision.examples, id: \.self) { phrase in
+                        Button {
+                            state.draft = phrase
+                            askFocused = true
+                        } label: {
+                            HStack {
+                                Text(phrase).font(T.body)
+                                Spacer()
+                                Image(systemName: "arrow.up.left").font(T.caption).foregroundStyle(P.ink3)
+                            }
+                            .padding(.horizontal, 10).frame(height: 30)
+                            .background(RoundedRectangle(cornerRadius: 7).fill(P.surfaceSunken))
+                        }
+                        .buttonStyle(.plain)
+                        .help("填入草稿，不执行")
+                    }
+                }
+            } else {
+                SectionHeader(text: "最近")
+                if state.recent.isEmpty { Text("还没有任务").font(T.callout).foregroundStyle(P.ink2) }
             }
             ForEach(state.recent) { t in
                 HStack(spacing: 8) {
                     StepGlyph(status: t.landed ? .done : .failed)
-                    Text(t.title).font(T.body).foregroundStyle(P.ink).lineLimit(1).truncationMode(.middle)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(t.title).font(T.body).foregroundStyle(P.ink).lineLimit(1).truncationMode(.middle)
+                        if let note = t.notes.last {
+                            Text(note).font(T.caption).foregroundStyle(P.ink2).lineLimit(2)
+                        }
+                    }
                     Spacer()
-                    Text(formatDuration(t.duration)).font(T.mono.monospacedDigit()).foregroundStyle(P.ink3)
-                    Text(ago(t.started)).font(T.caption).foregroundStyle(P.ink3).frame(width: 34, alignment: .trailing)
+                    Text(formatDuration(t.duration)).font(T.mono.monospacedDigit()).foregroundStyle(P.ink3).fixedSize()
+                    Text(ago(t.started)).font(T.caption).foregroundStyle(P.ink3).fixedSize().frame(minWidth: 34, alignment: .trailing)
                 }
-                .frame(height: 26)
+                .frame(minHeight: 26)
                 .accessibilityElement(children: .combine)
             }
         }
@@ -209,10 +278,12 @@ struct PopoverView: View {
 
     var footer: some View {
         HStack(spacing: 14) {
-            Button("History", action: openHistory).buttonStyle(LinkButton())
-            Button("Settings", action: openSettings).buttonStyle(LinkButton())
+            Button("历史", action: openHistory).buttonStyle(LinkButton())
+            if LocalVision.isLocal(state.provider) {
+                Text(modelNote).font(T.caption).foregroundStyle(P.ink3)
+            }
             Spacer()
-            Button("Quit") { NSApp.terminate(nil) }.buttonStyle(LinkButton())
+            Button("退出") { NSApp.terminate(nil) }.buttonStyle(LinkButton())
         }
     }
 
@@ -220,9 +291,10 @@ struct PopoverView: View {
 
     func ago(_ d: Date) -> String {
         let s = Date().timeIntervalSince(d)
-        if s < 3600 { return "\(max(1, Int(s / 60))) m" }
-        if s < 86400 { return "\(Int(s / 3600)) h" }
+        if s < 3600 { return "\(max(1, Int(s / 60))) 分钟前" }
+        if s < 86400 { return "\(Int(s / 3600)) 小时前" }
         let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
         f.dateFormat = "EEE"
         return f.string(from: d)
     }

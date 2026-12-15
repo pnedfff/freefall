@@ -4,6 +4,7 @@ import Combine
 import FreefallClient
 import FreefallCore
 import Security
+import Speech
 
 /// One executed line and its six clocks (ms), for the popover and History.
 struct Step: Identifiable, Codable, Equatable {
@@ -39,15 +40,9 @@ enum ConnectionStatus: Equatable { case off, connecting, connected, unreachable(
 final class AppState: ObservableObject {
     static let shared = AppState()
 
-    @Published var mode: InputMode {
-        didSet {
-            defaults.set(mode.rawValue, forKey: "mode")
-            if mode != oldValue, let active = session {
-                active.close()
-                session = nil
-                status = .off
-            }
-        }
+    /// Starts as a dry run on every launch; a real mode is picked each time.
+    @Published var mode: InputMode = .dryRun {
+        didSet { if mode != oldValue { resetSession() } }
     }
     @Published var brainURL: String { didSet { defaults.set(brainURL, forKey: "brainURL") } }
     @Published var provider: String { didSet { defaults.set(provider, forKey: "provider") } }
@@ -68,6 +63,12 @@ final class AppState: ObservableObject {
     @Published var tasks: [TaskRecord] = []
     @Published var draft = ""
     @Published var listening = false
+    /// One line about voice input (permission, nothing heard, the time limit).
+    @Published var voiceNote: String?
+    /// Set when the talk key may not work; the microphone button still does.
+    @Published var hotkeyNote: String?
+    /// Bumped when the draft should take the keyboard focus.
+    @Published var draftFocus = 0
     @Published var live = false
     @Published var liveDetail: String?
     @Published var liveProvider: String { didSet { defaults.set(liveProvider, forKey: "liveProvider") } }
@@ -87,13 +88,24 @@ final class AppState: ObservableObject {
     let mic = MicStreamer()
     var audioSeq: UInt32 = 0
     var confirmStarted: [String: Date] = [:]
+    var dictation = Dictation()
+    let speech = SpeechCapture()
+    var dictationBase = ""
+    var dictationWrote = ""
+    /// Shows the draft after the talk key is released (set by the app delegate).
+    var presentDraft: () -> Void = {}
+    var connectTicket = 0
+    /// Brain task ids restart at 1 in every session; history keeps sessions apart with this prefix.
+    var sessionTag = ""
+    let brainOps = DispatchQueue(label: "ai.freefall.app.brain")
+    var idleWork: DispatchWorkItem?
 
     init() {
         let d = UserDefaults.standard
-        mode = InputMode(rawValue: d.string(forKey: "mode") ?? "") ?? .background
         brainURL = d.string(forKey: "brainURL") ?? Freefall.defaultBrainURL
-        provider = d.string(forKey: "provider") ?? "OpenAI"
-        model = d.string(forKey: "model") ?? "gpt-6-luna"
+        let p = LocalVision.canonical(d.string(forKey: "provider"))
+        provider = p
+        model = LocalVision.isLocal(p) ? LocalVision.model : d.string(forKey: "model") ?? LocalVision.defaultModel(provider: p)
         driveConsent = d.bool(forKey: "driveConsent")
         confirmRisky = d.object(forKey: "confirmRisky") as? Bool ?? true
         countdown = d.object(forKey: "countdown") as? Int ?? 3
@@ -105,19 +117,23 @@ final class AppState: ObservableObject {
         liveProvider = LiveProviders.forApp(d.string(forKey: "liveProvider"))
         autoStartBrain = d.object(forKey: "autoStartBrain") as? Bool ?? true
         tasks = HistoryStore.load()
+        closeOpenTasks()  // nothing from the last launch is still running or queued
     }
 
-    var providerSpec: String { BrainLaunch.spec(provider: provider, model: model) }
+    var providerSpec: String { LocalVision.spec(provider: provider, model: model) }
 
     /// What the session gets: Demo forces dry run whatever the mode switch says.
     var effectiveMode: InputMode {
-        BrainLaunch.effectiveMode(requested: forcedMode ?? mode, provider: provider, driveConsent: driveConsent)
+        LocalVision.effectiveMode(requested: forcedMode ?? mode, provider: provider, driveConsent: driveConsent)
     }
+
+    /// The picked provider's Keychain account, nil when it has no key. 本机识屏 never touches the Keychain.
+    var keyAccount: String? { LocalVision.keyAccount(provider: provider) }
 
     /// Keychain keys handed to the brain we start, as environment variables of that process only.
     func keychainKeys() -> [String: String] {
         var out: [String: String] = [:]
-        for account in BrainLaunch.keyAccounts {
+        for account in LocalVision.keyAccounts(provider: provider) {
             if let v = KeychainStore.read(account: account) { out[account] = v }
         }
         return out
@@ -125,9 +141,16 @@ final class AppState: ObservableObject {
 
     /// Plain-words check before a real run: does the picked provider have a key?
     var missingKey: String? {
-        let p = BrainLaunch.provider(named: provider)
-        guard let account = p.keyAccount, !KeychainStore.has(account: account) else { return nil }
-        return "\(p.name) needs a key. Paste it in Settings > Models."
+        guard let account = keyAccount, !KeychainStore.has(account: account) else { return nil }
+        return "\(provider) 需要 API 密钥，请在 设置 > 模型 中填写。"
+    }
+
+    /// Picker choice: the provider with its default model. Nothing connects until the next request.
+    func selectProvider(_ name: String) {
+        provider = name
+        model = LocalVision.defaultModel(provider: name)
+        if live, !LocalVision.allowsLive(provider: name) { endLive(notify: true) }
+        brainSettingsChanged()
     }
 
     var current: TaskRecord? { tasks.first { $0.state == "active" } }
@@ -136,42 +159,104 @@ final class AppState: ObservableObject {
     // MARK: - Session
 
     /// Start the local brain if needed (and allowed), then open the session.
+    /// Only a request calls this (ask, the dry run, Live); nothing connects at launch.
     func connect() {
+        idleWork?.cancel()
         session?.close()
         session = nil
+        connectTicket += 1
+        let ticket = connectTicket
         status = .connecting
-        guard autoStartBrain, BrainLaunch.localEndpoint(brainURL) != nil else {
+        switch LocalVision.connectPlan(provider: provider, model: model, brainURL: brainURL, autoStart: autoStartBrain) {
+        case .refuse(let why):
+            refuse(why)
+        case .useAsIs:
             openSession()
-            return
-        }
-        brainNote = brain.running ? nil : "Starting the brain"
-        brain.ensure(brainURL: brainURL, providerSpec: providerSpec, keys: keychainKeys()) { [weak self] outcome in
-            guard let self else { return }
-            switch outcome {
-            case .started:
-                self.brainNote = nil
-                self.openSession()
-            case .alreadyRunning:
-                self.brainNote = self.brain.running ? nil : "Using the brain already running at \(self.brainURL)"
-                self.openSession()
-            case .failed(let why):
-                self.brainNote = why
-                self.status = .unreachable(why)
-                self.failPending(why)
+        case .start(let spec, let readsKeychain, let port):
+            brainNote = brain.running ? nil : "正在启动本机服务"
+            let url = brainURL
+            let keys = readsKeychain ? keychainKeys() : [:]
+            // After any stop that brainSettingsChanged queued, so the old brain is gone first.
+            brainOps.async { [self] in
+                DispatchQueue.main.async { [self] in
+                    guard ticket == connectTicket else { return }
+                    brain.ensure(brainURL: url, providerSpec: spec, keys: keys) { [weak self] outcome in
+                        guard let self, ticket == self.connectTicket else { return }
+                        switch outcome {
+                        case .started:
+                            self.brainNote = nil
+                            self.openSession()
+                        case .alreadyRunning:
+                            if let why = LocalVision.refusal(provider: self.provider, startedByApp: false, port: port) {
+                                self.refuse(why)
+                                return
+                            }
+                            self.brainNote = "正在使用已在运行的服务：\(url)"
+                            self.openSession()
+                        case .failed(let why):
+                            self.refuse(why)
+                        }
+                    }
+                }
             }
         }
     }
 
-    /// A key or the model changed: restart the brain we started so it picks them up.
+    /// No usable brain: say why and drop what was waiting for it.
+    func refuse(_ why: String) {
+        if live { endLive(notify: false) }
+        session?.close()
+        session = nil
+        brainNote = why
+        overlay.model.showError(why)
+        status = .unreachable(why)
+        failPending(why)
+    }
+
+    /// Close the session, which also stops screen capture. The next request reconnects.
+    func disconnect() {
+        idleWork?.cancel()
+        connectTicket += 1  // a brain start still under way opens nothing
+        session?.close()
+        session = nil
+        status = .off
+        brainNote = nil
+        label = .idle
+        if ![.error, .done, .idle].contains(overlay.model.state) { overlay.model.set(state: .idle, text: "") }
+    }
+
+    /// The mode, the provider, the model or a key changed: nothing asked for
+    /// under the old settings may run under the new ones. Stops the running
+    /// task, drops queued requests and closes the session.
+    func resetSession(_ why: String = "设置已更改，预演已取消。") {
+        if live { endLive(notify: true) }
+        pendingText.removeAll()
+        if demo == .running {
+            demo = .failed(why)
+            forcedMode = nil
+        }
+        session?.userStop()
+        disconnect()
+        if closeOpenTasks() { HistoryStore.save(tasks) }
+    }
+
+    /// Mark tasks still "active" or "queued" as stopped; true when any were.
+    @discardableResult
+    func closeOpenTasks() -> Bool {
+        var changed = false
+        for i in tasks.indices where tasks[i].state == "active" || tasks[i].state == "queued" {
+            tasks[i].state = "stopped"
+            tasks[i].ended = tasks[i].ended ?? Date()
+            changed = true
+        }
+        return changed
+    }
+
+    /// A key or the model changed: the brain we started must not keep the old
+    /// ones. It is stopped here and started again by the next request.
     func brainSettingsChanged() {
-        guard brain.running else {
-            if session != nil { connect() }  // re-apply the effective mode (Demo = dry run)
-            return
-        }
-        DispatchQueue.global().async { [self] in
-            brain.stop()
-            DispatchQueue.main.async { self.connect() }
-        }
+        resetSession()
+        brainOps.async { [self] in brain.stop() }
     }
 
     func failPending(_ why: String) {
@@ -180,6 +265,25 @@ final class AppState: ObservableObject {
             demo = .failed(why)
             forcedMode = nil  // the next session uses the mode the user picked
         }
+    }
+
+    /// A local session with nothing to do for a while is closed, so the screen
+    /// is not captured between requests. Called whenever something happens.
+    func touchIdle() {
+        idleWork?.cancel()
+        guard session != nil, LocalVision.isLocal(provider) else { return }
+        let w = DispatchWorkItem { [weak self] in
+            guard let self, let s = self.session else { return }
+            let working = s.busy || self.current != nil || !self.pendingText.isEmpty || self.demo == .running
+                || [.thinking, .working, .waiting].contains(self.label)
+            if LocalVision.closesWhenIdle(provider: self.provider, live: self.live, working: working) {
+                self.disconnect()
+            } else {
+                self.touchIdle()
+            }
+        }
+        idleWork = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + LocalVision.idleSeconds, execute: w)
     }
 
     func openSession() {
@@ -191,20 +295,41 @@ final class AppState: ObservableObject {
         cfg.capture.includeOwnWindows = letModelSeeFreefall
         overlay.setVisibleToCapture(letModelSeeFreefall)
         cfg.speakLive = true
+        // 本机识屏: one request per session, and the screen is only captured once it is sent.
+        cfg.singleRequest = LocalVision.isLocal(provider)
+        if cfg.singleRequest {
+            cfg.staleMs = 0
+            cfg.capture.maxEdge = 1920
+        }
+        sessionTag = String(UUID().uuidString.prefix(8))
         let s = ClientSession(config: cfg, overlay: overlay)
-        s.events.connected = { [weak self, weak s] _ in
+        s.events.connected = { [weak self, weak s] created in
             guard let self, let s, self.session === s else { return }
+            if let why = LocalVision.refusal(provider: self.provider, startedByApp: self.brain.running, sessionProvider: created.provider) {
+                self.refuse(why)
+                return
+            }
+            if s.config.singleRequest && created.decider != "local" {
+                self.refuse("当前判定器不是本机模式，已断开。")
+                return
+            }
             self.status = .connected
             let queued = self.pendingText
             self.pendingText.removeAll()
             queued.forEach { self.session?.sendText($0) }
-            if self.live { s.startLive(provider: LiveProviders.forApp(self.liveProvider)) }  // a reconnect keeps Live on
+            if self.live, LocalVision.allowsLive(provider: self.provider) {
+                s.startLive(provider: LiveProviders.forApp(self.liveProvider))  // a reconnect keeps Live on
+            }
+            self.touchIdle()
         }
         s.events.disconnected = { [weak self, weak s] why in
             // A session we closed on purpose (reconnect, demo) reports late; ignore it.
             guard let self, let s, self.session === s else { return }
+            self.brainNote = why
+            self.overlay.model.showError(why)
             self.status = .unreachable(why)
             self.failPending(why)
+            if self.closeOpenTasks() { HistoryStore.save(self.tasks) }
             if self.live { self.endLive(notify: false) }
         }
         s.events.liveState = { [weak self, weak s] l in
@@ -213,7 +338,10 @@ final class AppState: ObservableObject {
             if !l.on && self.live { self.endLive(notify: false) }
         }
         s.events.say = { [weak self] text in self?.demoSaid = text }
-        s.events.label = { [weak self] l in self?.label = BuddyState(label: l.label) }
+        s.events.label = { [weak self] l in
+            self?.label = BuddyState(label: l.label)
+            self?.touchIdle()
+        }
         s.events.task = { [weak self] t in self?.taskUpdated(t) }
         s.events.commandDone = { [weak self] c, out in self?.commandDone(c, out) }
         s.events.clock = { [weak self] c in self?.clock(c) }
@@ -226,7 +354,13 @@ final class AppState: ObservableObject {
     func ask(_ text: String) {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
-        if let session, status == .connected {
+        cancelListening()
+        if LocalVision.isLocal(provider) {
+            // One request per session: a new one replaces whatever was running or still waiting.
+            if session != nil || status == .connecting { resetSession("已被新的指令取代。") }
+            pendingText = [t]
+            connect()
+        } else if let session, status == .connected {
             session.sendText(t)  // also resumes input after a stop
         } else {
             // Sent once the session is up (the brain may take a few seconds to start).
@@ -234,6 +368,8 @@ final class AppState: ObservableObject {
             if status != .connecting { connect() }
         }
         draft = ""
+        voiceNote = nil
+        touchIdle()
     }
 
     // MARK: - First-run dry run
@@ -245,14 +381,14 @@ final class AppState: ObservableObject {
     /// the picked model, or the scripted Demo model when no key is set.
     func runDemo() {
         if let missing = missingKey {
-            demo = .failed(missing + " Or go back and pick the Demo model.")
+            demo = .failed(missing + "也可以返回上一步改用本机识屏或演示模型。")
             return
         }
         demo = .running
         demoSaid = ""
         demoTaskID = nil
         forcedMode = .dryRun
-        pendingText = ["Find the most obvious button on screen and say what it does. Dry run: do not change anything."]
+        pendingText = [LocalVision.tryPhrase]
         connect()
     }
 
@@ -261,14 +397,18 @@ final class AppState: ObservableObject {
         guard demo == .running else { return }
         if demoTaskID == nil { demoTaskID = t.task_id }
         guard t.task_id == demoTaskID, t.state == "done" || t.state == "stopped" else { return }
-        let planned = tasks.first { $0.id == t.task_id }?.steps.count ?? 0
+        let planned = tasks.first { $0.id == recordID(t.task_id) }?.steps.filter { !$0.line.hasPrefix("done ") }.count ?? 0
         demo = t.state == "done" ? .done(planned: planned, said: demoSaid)
-            : .failed(t.notes?.last ?? "The dry run stopped before it finished.")
+            : .failed(t.notes?.last ?? "预演没有完成就停止了。")
         forcedMode = nil
-        connect()
+        disconnect()  // the next request connects in the mode the user picked
     }
 
     func stop() {
+        if LocalVision.isLocal(provider) {
+            resetSession("已停止。")
+            return
+        }
         pendingText.removeAll()  // a request still waiting for the brain is dropped too
         session?.userStop()
     }
@@ -277,10 +417,15 @@ final class AppState: ObservableObject {
 
     /// Live on: the mic streams continuously to the live model, which watches
     /// the screen and acts through the same safety gate and modes.
+    /// Cloud models only: 本机识屏 never starts it.
     func setLive(_ on: Bool) {
         if on == live { return }
         if !on { endLive(notify: true); return }
-        if listening { stopListening() }
+        guard LocalVision.allowsLive(provider: provider) else {
+            voiceNote = "本机识屏没有实时模式。请按住 \(TalkKey.label) 说话，或直接打字。"
+            return
+        }
+        cancelListening()
         mic.onLevel = { [weak self] lv in DispatchQueue.main.async { self?.overlay.model.setMicLevel(lv) } }
         mic.onChunk = { [weak self] c in
             guard let self, self.live else { return }
@@ -288,11 +433,11 @@ final class AppState: ObservableObject {
             self.session?.sendAudio(c, seq: self.audioSeq)
         }
         do { try mic.start() } catch {
-            overlay.model.showError("Microphone unavailable")
+            overlay.model.showError("麦克风不可用")
             return
         }
         live = true
-        liveDetail = "Starting"
+        liveDetail = "启动中"
         if let session, status == .connected { session.startLive(provider: LiveProviders.forApp(liveProvider)) } else if status != .connecting { connect() }
         overlay.model.set(state: .listening)
     }
@@ -307,47 +452,107 @@ final class AppState: ObservableObject {
         overlay.model.set(state: .idle)
     }
 
-    /// Push to talk: hold ⌃Space. In Live mode the mic is already open.
+    // MARK: - Push to talk
+
+    /// Push to talk: hold ⌃⌥Space, or click the microphone. Speech is
+    /// recognised on this Mac and only fills the draft; Return or 发送 sends
+    /// it. No session is opened and nothing is streamed to the brain. In Live
+    /// mode the mic is already open.
     func startListening() {
-        guard !listening, !live else { return }
-        if session == nil || status != .connected { connect() }
-        session?.resumeInput()
-        mic.onLevel = { [weak self] lv in DispatchQueue.main.async { self?.overlay.model.setMicLevel(lv) } }
-        mic.onChunk = { [weak self] c in
-            guard let self else { return }
-            self.audioSeq &+= 1
-            self.session?.sendAudio(c, seq: self.audioSeq)
-        }
-        do {
-            try mic.start()
-            listening = true
-            overlay.model.set(state: .listening)
-        } catch {
-            overlay.model.showError("Microphone unavailable")
+        guard !live else { return }
+        voiceNote = nil
+        dictate(.press(SpeechCapture.access()))
+    }
+
+    func stopListening() { dictate(.release) }
+
+    func cancelListening() { dictate(.cancel) }
+
+    /// The onboarding button: show the permission prompts now. Records nothing.
+    func requestVoiceAccess() {
+        SpeechCapture.requestAccess { [weak self] access in
+            if case .blocked(let why) = access { self?.voiceNote = why.text } else { self?.voiceNote = nil }
         }
     }
 
-    func stopListening() {
-        guard listening, !live else { return }
-        mic.stop()
-        listening = false
-        session?.endAudio()
-        overlay.model.set(state: .thinking)
+    func dictate(_ event: Dictation.Event) {
+        for effect in dictation.handle(event) {
+            switch effect {
+            case .requestAccess(let token):
+                SpeechCapture.requestAccess { [weak self] access in self?.dictate(.authorized(token: token, access)) }
+            case .startRecording(let token):
+                openMicrophone(token)
+            case .stopRecording(let token):
+                speech.finish()
+                listeningEnded()
+                dictateLater(Dictation.finishGrace, .graceOver(token: token))
+            case .abort:
+                speech.abort()
+                listeningEnded()
+            case .draft(let text):
+                // Stop writing once the user has edited (or sent) the draft.
+                guard draft == dictationWrote else { break }
+                draft = dictationBase + (LocalVision.isLocal(provider) ? LocalVision.spaced(text) : text)
+                dictationWrote = draft
+                if speech.microphoneOpen { overlay.model.transcript(text) }
+            case .notice(let why):
+                voiceNote = why.text
+            case .present:
+                presentDraft()
+            }
+        }
+        listening = dictation.phase == .recording
+    }
+
+    func dictateLater(_ seconds: Double, _ event: Dictation.Event) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in self?.dictate(event) }
+    }
+
+    func openMicrophone(_ token: Int) {
+        dictationBase = draft
+        dictationWrote = draft
+        do {
+            try speech.start(
+                onText: { [weak self] text, isFinal in self?.dictate(.heard(token: token, text: text, isFinal: isFinal)) },
+                onError: { [weak self] in self?.dictate(.failed(token: token, .recognitionFailed)) },
+                onLevel: { [weak self] lv in DispatchQueue.main.async { self?.overlay.model.setMicLevel(lv) } })
+        } catch {
+            let unsupported = (error as? SpeechCapture.Failure) == .unsupported
+            dictate(.failed(token: token, unsupported ? .unsupported : .micUnavailable))
+            return
+        }
+        overlay.model.set(state: .listening)
+        dictateLater(Dictation.maxSeconds, .limit(token: token))
+    }
+
+    /// The microphone is closed: take the listening look off the overlay.
+    func listeningEnded() {
+        overlay.model.setMicLevel(0)
+        if overlay.model.bubble?.style == .transcript { overlay.model.bubble = nil }
+        if overlay.model.state == .listening, !live { overlay.model.set(state: .idle, text: "") }
     }
 
     // MARK: - Task bookkeeping
 
+    func recordID(_ taskID: String) -> String { sessionTag.isEmpty ? taskID : "\(sessionTag)-\(taskID)" }
+
     func taskUpdated(_ t: TaskUpdated) {
-        if let i = tasks.firstIndex(where: { $0.id == t.task_id }) {
+        let id = recordID(t.task_id)
+        if let i = tasks.firstIndex(where: { $0.id == id }) {
             tasks[i].state = t.state
             tasks[i].title = t.title
             if let n = t.notes { tasks[i].notes = n }
             if t.state == "done" || t.state == "stopped" { tasks[i].ended = tasks[i].ended ?? Date() }
         } else {
-            tasks.insert(TaskRecord(id: t.task_id, title: t.title, state: t.state, started: Date(), mode: effectiveMode.rawValue, notes: t.notes ?? []), at: 0)
+            tasks.insert(TaskRecord(id: id, title: t.title, state: t.state, started: Date(), mode: effectiveMode.rawValue, notes: t.notes ?? []), at: 0)
         }
         HistoryStore.save(tasks)
         demoProgress(t)
+        if session?.config.singleRequest == true && (t.state == "done" || t.state == "stopped") {
+            disconnect()
+        } else {
+            touchIdle()
+        }
     }
 
     func commandDone(_ c: WireCommand, _ out: ExecOutcome) {
@@ -355,6 +560,7 @@ final class AppState: ObservableObject {
         var s = Step(id: c.cmd_id, line: c.line, text: Step.words(for: c.line), status: out.ok ? .done : .failed, ok: out.ok, via: out.via)
         if let w = confirmStarted.removeValue(forKey: c.cmd_id) { s.waitedMs = Date().timeIntervalSince(w) * 1000 }
         if let j = tasks[i].steps.firstIndex(where: { $0.id == c.cmd_id }) { tasks[i].steps[j] = s } else { tasks[i].steps.append(s) }
+        touchIdle()
     }
 
     func clock(_ c: ClockReport) {
@@ -374,21 +580,21 @@ final class AppState: ObservableObject {
 }
 
 extension Step {
-    /// Plain words for a command line ("click 712 116" -> "Clicked").
+    /// Plain words for a command line ("click 712 116" -> "点击").
     static func words(for line: String) -> String {
         guard let c = CommandParser.parse(line)?.command else { return line }
         switch c {
-        case .type(let t): return "Typed \"\(t)\""
-        case .click: return "Clicked"
-        case .double: return "Double-clicked"
-        case .press(let k): return "Pressed \(k.joined(separator: "+"))"
-        case .scroll: return "Scrolled"
-        case .drag: return "Dragged"
-        case .move: return "Moved"
-        case .wait(let ms): return "Waited \(ms) ms"
-        case .say(let t): return "Said \"\(t)\""
-        case .done(let t): return t.isEmpty ? "Done" : t
-        case .inspect: return "Looked closer"
+        case .type(let t): return "输入“\(t)”"
+        case .click: return "点击"
+        case .double: return "双击"
+        case .press(let k): return "按键 \(k.joined(separator: "+"))"
+        case .scroll: return "滚动"
+        case .drag: return "拖动"
+        case .move: return "定位目标"
+        case .wait(let ms): return "等待 \(ms) 毫秒"
+        case .say(let t): return "说：“\(t)”"
+        case .done(let t): return t.isEmpty ? "完成" : t
+        case .inspect: return "细看"
         default: return line
         }
     }
@@ -396,7 +602,7 @@ extension Step {
 
 enum HistoryStore {
     static var url: URL {
-        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Freefall")
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Freefall-CN")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir.appendingPathComponent("history.json")
     }
@@ -412,7 +618,7 @@ enum HistoryStore {
 /// API keys live in the login Keychain as generic passwords. They are never
 /// read back into the UI, only "Saved in Keychain".
 enum KeychainStore {
-    static let service = "ai.freefall.app"
+    static let service = "io.github.pnedfff.freefall"
 
     static func save(_ value: String, account: String) -> Bool {
         let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
@@ -454,6 +660,9 @@ final class PermissionsModel: ObservableObject {
     @Published var screen = CGPreflightScreenCaptureAccess()
     @Published var accessibility = AXIsProcessTrusted()
     @Published var microphone = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+    @Published var speech = SFSpeechRecognizer.authorizationStatus() == .authorized
+    /// Push to talk needs both.
+    var voice: Bool { microphone && speech }
     var timer: Timer?
 
     func poll() {
@@ -464,6 +673,7 @@ final class PermissionsModel: ObservableObject {
         screen = CGPreflightScreenCaptureAccess()
         accessibility = AXIsProcessTrusted()
         microphone = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+        speech = SFSpeechRecognizer.authorizationStatus() == .authorized
     }
     static func open(_ pane: String) {
         if let u = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)") { NSWorkspace.shared.open(u) }

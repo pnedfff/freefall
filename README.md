@@ -6,38 +6,46 @@
   </picture>
 </h1>
 
-<p align="center">
-  <a href="https://github.com/walidboulanouar/freefall/actions/workflows/ci.yml"><img src="https://github.com/walidboulanouar/freefall/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
-  <img src="https://img.shields.io/badge/macOS-14%2B-black?logo=apple" alt="macOS 14 or later">
-</p>
+## Freefall 中文版 · macOS / Windows
 
-<p align="center"><b>The #1 open-source alternative to OpenAI Skydive. Talk, it clicks.</b></p>
+先试一句 **「查找 搜索」**。打开一个带有“搜索”按钮的窗口，输入口令或按快捷键说话。核对草稿后先预演，看看它找的是不是你想要的目标。第一次使用不需要 API Key。
 
-<p align="center">
-  <img src="assets/freefall-hook-talk-small.gif" alt="Freefall in motion: you say what you want, and the Freefall companion flies to the right spot on screen and does it." width="420">
-</p>
+| 平台 | 识别方式 | 从这里开始 |
+| --- | --- | --- |
+| macOS 14+ | Apple Vision 读取主屏幕上的文字，普通话用设备端听写 | [Mac 安装与试用](#mac-quickstart) |
+| Windows 10/11 x64 | UI Automation 读取目标窗口的控件，普通话用系统语音识别 | [Windows 安装与使用](windows/README.md) |
 
-Freefall is a voice and screen agent for macOS that works with any model: OpenAI, Anthropic, Google Gemini, OpenRouter or a model running on your own machine. It streams your screen and your voice, starts acting while you are still talking, and hands quick judgments to a fast decision model so the big model only plans.
+这是 [walidboulanouar/freefall](https://github.com/walidboulanouar/freefall) 的 MIT 分支。两端的本机模式都按**单步口令**工作，不需要运行云端大模型。Mac 保留了上游的多模型规划、Live 和 MCP；Windows 使用独立的原生客户端，不依赖 Mac 服务端。
 
-## Try it in 60 seconds
+<a id="mac-quickstart"></a>
+### Mac 安装与试用
 
-You need macOS 14 or later, the Command Line Tools (`xcode-select --install`, no Xcode) and Python 3.11+ or [uv](https://docs.astral.sh/uv/).
+准备 Swift 6 命令行工具和 Python 3.11+ 或 uv。第一次构建会下载依赖。
 
 ```bash
-git clone https://github.com/walidboulanouar/freefall && cd freefall
-make app                      # Python brain in .venv + Freefall.app, one command
+git clone https://github.com/pnedfff/freefall.git
+cd freefall
+make app
 open app/build/Freefall.app
 ```
 
-The app starts its own brain. Onboarding asks for three permissions, lets you pick a model and paste its key (saved in your login Keychain), then runs a **dry run**: Freefall plans steps on your real screen and shows where it would act, and clicks nothing. No key yet? Pick **Demo**, a scripted model that needs no key and no network.
+1. 点击菜单栏的 Freefall 图标，选择 **本机识屏**，保留 **预演**。屏幕录制权限用于读取主屏幕；预演不会发送鼠标或键盘事件。
+2. 按住 **Control + Option + 空格** 说话，松开检查草稿。首次允许麦克风和语音识别后再按一次。若系统没有设备端普通话识别，直接打字。每次听写最长 20 秒。
+3. 先试 `查找 搜索`。查找允许部分匹配，只移动屏幕上的提示标记。点击要求完整、唯一的匹配；多个同名按钮不会猜选。
+4. 需要实际操作时才启用后台或前台模式，并按系统提示允许辅助功能和输入监控。试用时先用空白测试窗口。连按两次 **Esc** 可停止。
 
-Terminal only, no app:
+| 口令 | Mac 本机识屏的行为 |
+| --- | --- |
+| `查找 搜索` | 定位屏幕文字，不点击 |
+| `点击 搜索` | 定位唯一同名目标，实际点击前再次确认 |
+| `向下滚动` / `向上滚动` | 在主屏幕中心滚动；真实模式下提交口令即执行 |
+| `输入 你好` | 仅向可识别的普通文本框输入，不按回车。真实输入前再次确认 |
 
-```bash
-make demo                     # scripted dry run, no key needed
-make doctor                   # what is missing, and how to fix it, in plain words
-```
+**隐私与边界**：本机识屏只用本机服务和离线判定器；草稿提交后才开始采集。不要在敏感窗口使用，或在口令中写入密码。OCR 会读错、漏读，文字也未必是按钮；操作回执不等于目标应用已完成任务。常见发送、支付、删除等按钮会被拒绝，其他重要操作也请手动完成。选择云端规划器可能传输屏幕和请求；Live 可能传输持续音频并产生费用。
+
+### 上游功能说明 · Advanced Mac features
+
+The illustrations and comparison below come from the upstream Mac project. They show its original English UI. This fork defaults to local single-step commands and dry-run. The streaming behavior described below depends on the chosen backend and mode.
 
 ## How it works
 
@@ -68,17 +76,17 @@ flowchart LR
   </picture>
 </p>
 
-- **Native macOS app.** A menu-bar app with push to talk (hold ⌃Space), an on-screen companion that shows where it is about to act, and three input modes: Dry-run, Background (works inside another app while your pointer stays put) and Drive. See [The macOS app](#the-macos-app).
+- **Native macOS app.** A menu-bar app with push to talk (hold ⌃⌥Space), an on-screen companion that shows where it is about to act, and three input modes: Dry-run, Background (works inside another app while your pointer stays put) and Drive. See [The macOS app](#the-macos-app).
 - **Any model.** One `vendor:model` string picks the planner: OpenAI, Anthropic, Gemini, OpenRouter, Ollama, LM Studio, vLLM or any OpenAI-compatible server. No vendor SDKs; every adapter is a thin HTTP client.
 - **Continuous screen.** ScreenCaptureKit capture that only sends changed frames, downscaled and timestamped. Retina and multi-display aware. Hide any app from capture with `--exclude-app <bundle id>`.
-- **Voice in.** Live microphone or a WAV file. Partial transcripts are checked while you speak, and the agent starts as soon as the request is complete.
+- **CLI voice input.** Live microphone or a WAV file. Partial transcripts are checked while you speak, and the agent starts as soon as the request is complete.
 - **Commands run as they stream.** The planner writes one command per line (`click`, `type`, `press`, `drag`, `scroll`, ...) and each line runs the moment it is complete.
 - **Fast decision model.** Bounded questions (is this speech for me, is the step done, is this action risky, is the plan stale) go to a typed decision backend: OpenAI Decisions, structured output from any provider, TypeSafe, or an offline heuristic.
 - **Realtime and computer-use models.** OpenAI Realtime, Gemini Live and Gemini Computer Use are supported providers.
 - **Live mode (preview).** An always-on voice and screen session: one realtime model hears you, watches the screen and acts through tools while you talk. See [Live mode](#live-mode-preview).
 - **Six clocks.** Every action logs observation, transport, inference, dispatch, app response and feedback time to local JSONL. `freefall replay` prints the table; `freefall bench` measures capture and provider latency.
 - **MCP server.** `freefall mcp` lets other agents (Claude Code, Codex, Cursor) watch the screen, start tasks and send commands through the same safety gate. See [Use it from other agents](#use-it-from-other-agents-mcp).
-- **Brain server.** `freefall serve` runs the planner, decision model, safety gate and task list behind a local WebSocket. The macOS app streams frames and audio to it.
+- **Brain server.** `freefall serve` runs the planner, decision model, safety gate and task list behind a local WebSocket. The macOS app sends frames, text and (in Live mode) audio to it.
 - **Safe by default.** Dry-run unless you pass `--live`. See [Safety](#safety).
 
 ## Command line
@@ -144,7 +152,7 @@ Live mode is a preview. Results with real models are still being measured, and t
   <img src="assets/freefall-app-onboarding-light.png" alt="Freefall onboarding, step 4 of 6: Pick a model, with a provider menu, the model name, a field to paste the key into the Keychain, and a link to use the Demo model instead." width="440">
 </p>
 
-Freefall for Mac is a menu-bar app in `app/` (Swift, macOS 14 or later). It captures the screen, streams it with your voice to the Freefall brain, and runs the brain's commands. Build it with the Command Line Tools; Xcode is not needed.
+Freefall for Mac is a menu-bar app in `app/` (Swift, macOS 14 or later). It captures the screen and sends commands to a Python service. Push-to-talk uses on-device transcription. Live audio is a separate opt-in mode. Build it with the Command Line Tools; Xcode is not needed.
 
 ```bash
 make app                             # .venv brain + app/build/Freefall.app, ad-hoc signed
@@ -153,13 +161,13 @@ make app-debug                       # same with a faster debug build
 
 When nothing answers at the brain URL (`ws://127.0.0.1:8765/v1/session` by default), the app starts the brain from this folder's `.venv` (or with `uv run`) using the model you picked, and stops it when you quit. API keys you paste in onboarding or Settings are stored in your login Keychain and handed only to that brain process, never written to files. If something is missing, the popover says what to run. The brain's log is `~/Library/Logs/Freefall/brain.log`.
 
-To run the brain yourself (another port, a remote machine, your own keys from the environment), start it first and the app uses it as is, or turn off "Start the brain automatically" in Settings:
+For non-Vision providers, to run the brain yourself (another port, a remote machine, your own keys from the environment), start it first and the app uses it as is, or turn off "Start the brain automatically" in Settings:
 
 ```bash
 freefall serve --provider openrouter:anthropic/claude-haiku-5.5 --decider openai:gpt-6-luna
 ```
 
-Hold ⌃Space to talk, or type in the popover.
+Hold ⌃⌥Space to dictate a draft, then review it before submitting. You can also type.
 
 **Permissions.** Onboarding walks you through each one and opens the right System Settings page.
 
@@ -167,7 +175,7 @@ Hold ⌃Space to talk, or type in the popover.
 |---|---|
 | Screen Recording | frames for the model |
 | Accessibility | pressing buttons, focusing fields and inserting text; posting input; noticing when you touch the mouse or keyboard |
-| Microphone | push to talk, open only while ⌃Space is held |
+| Microphone | on-device dictation (also needs Speech Recognition); Live uses continuous audio |
 | Input Monitoring | only if macOS refuses the listen-only input tap without it |
 
 **Three modes.** Pick one in the popover.
@@ -178,11 +186,11 @@ Hold ⌃Space to talk, or type in the popover.
 
 | Mode | What it does | Your pointer | When you touch the mouse or keyboard |
 |---|---|---|---|
-| Dry-run | Plans the input and shows the companion at the target. Posts nothing. | untouched | the current command stops |
-| Background (app default) | Acts inside the target app through Accessibility (press, focus, insert text), else sends input to that app only. Another app can stay in front. | never moves | nothing: keep working in other apps |
+| Dry-run (app default) | Plans the input and shows the companion at the target. Posts nothing. | untouched | the current command stops |
+| Background | Acts inside the target app through Accessibility (press, focus, insert text), else sends input to that app only. Another app can stay in front. | never moves | nothing: keep working in other apps |
 | Drive | Uses the real mouse and keyboard, like a person. Needs "Allow Drive mode" in Settings. | moves | you take over: the command stops and held keys and buttons are released |
 
-In every mode, **Esc twice** within one second stops everything. Actions that need your confirmation show a countdown pill with Cancel and Now:
+In every mode, **Esc twice** within one second stops everything. Actions that need your confirmation show a prompt for explicit approval. Timeout cancels the action:
 
 <p align="center">
   <img src="assets/freefall-app-confirm-light.png" alt="A confirmation pill over a Directory window: Press Search in 30 seconds, with Cancel and Now buttons, while the paused Freefall companion waits on the Search button." width="600">
@@ -194,7 +202,7 @@ The companion shows what Freefall is doing at a glance:
   <img src="assets/freefall-app-states-dark.png" alt="The Freefall companion in seven states: Idle follows your cursor, Listening shows rings that follow your voice, Thinking shimmers, Working flies and leaves a trail, Paused is amber and still, Error shakes once with a plain message, Done has landed and verified.">
 </p>
 
-Background mode is tested end to end against `FixtureApp`, a small test app in the package: Freefall typed into its search field and pressed Search, the result label read back "Results for Jev" through Accessibility, and the frontmost app stayed the same.
+The upstream project reports an end-to-end background test against `FixtureApp`, a small test app in the package: Freefall typed into its search field and pressed Search, the result label read back "Results for Jev" through Accessibility, and the frontmost app stayed the same.
 
 For scripts and CI there is a headless client with the same stack and no UI:
 
@@ -284,7 +292,7 @@ Pointer lane (optional): with `FREEFALL_POINTER=dexter` and `FREEFALL_DEXTER_URL
 |---|---|---|---|
 | Open source | Yes, MIT | No | No (an old MIT snapshot exists) |
 | Models | Any: OpenAI, Anthropic, Gemini, OpenRouter, local | OpenAI only | Chosen by the vendor |
-| Platforms | macOS | macOS | macOS and Windows |
+| Platforms | macOS + separate Windows client | macOS | macOS and Windows |
 | Price | Free, you pay your model usage | ChatGPT Pro, from $100 a month | Free tier, $20 and $100 plans |
 
 Details for other products as of December 2026.
@@ -318,11 +326,11 @@ Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
 
 ## FAQ
 
-**Do I need an API key?** Not to try it: the Demo model is scripted and runs offline, and a local model through Ollama needs no key. For real work, one OpenRouter key gives you most models; OpenAI, Anthropic and Gemini keys work directly.
+**Do I need an API key?** No for 本机识屏 or Windows. For the other modes: the Demo model is scripted and runs offline, and a local model through Ollama needs no key. For real work, one OpenRouter key gives you most models; OpenAI, Anthropic and Gemini keys work directly.
 
 **Where do my keys go?** The app keeps them in your login Keychain and passes them to the brain it starts, as environment variables of that one process. The command line reads them from your environment. They are never written to files or logs.
 
-**What leaves my Mac?** Screen frames, and your voice while you hold ⌃Space, go to the model provider you picked and nowhere else. There is no telemetry. Pick a local model if nothing should leave the machine.
+**What leaves my Mac?** In the Mac app, 本机识屏 uses local Vision and a local decision engine. Push-to-talk uses on-device speech recognition. Other providers can receive images and text, and Live or CLI voice can send audio. Dry-run only prevents input injection.
 
 **Will it take over my mouse?** Only in Drive mode, which you have to allow in Settings. Dry-run posts nothing, and Background acts inside the target app while your pointer stays put. Esc twice stops everything in every mode.
 
@@ -330,7 +338,7 @@ Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
 
 **The app says it cannot find its brain.** Run `make app` in the Freefall folder (it records where the brain lives), then click Retry. `make doctor` explains anything else that is missing.
 
-**Windows or Linux?** Not yet. Freefall is macOS 14 or later.
+**Windows or Linux?** See the [native Windows client](windows/README.md). Linux is not supported.
 
 ## Roadmap
 

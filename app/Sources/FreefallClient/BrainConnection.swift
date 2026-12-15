@@ -27,6 +27,7 @@ public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
 
     public func close() {
         task?.cancel(with: .normalClosure, reason: nil)
+        if task != nil { session.invalidateAndCancel() }
         isOpen = false
     }
 

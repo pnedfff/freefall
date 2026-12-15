@@ -404,13 +404,18 @@ class Session:
             async with asyncio.timeout(self.cfg.max_seconds):
                 await self.fresh()
                 result = await b.run(t.title)
+            if b.single_step:
+                if result.error and "no frames" in result.error:
+                    result.summary = "未收到画面，请在系统设置中开启屏幕录制并重启 Freefall。"
+                if result.summary:
+                    await self.emit("say", text=result.summary)
             self.tasks.note(result.summary or result.status, t.id)
             if result.status != "done":
                 self.stopped.add(t.id)
                 await self.emit(
                     "error",
                     code=result.status,
-                    message="Task ended without verification",
+                    message=(result.summary if b.single_step and result.summary else "Task ended without verification"),
                 )
         except Exception:
             self.stopped.add(t.id)

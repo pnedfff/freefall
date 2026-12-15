@@ -19,6 +19,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     var windows: [String: NSWindow] = [:]
     var hotkey: Hotkey?
     var labelObserver: Any?
+    /// The app that was in front when the popover opened. Sending from the
+    /// popover gives it the focus back first, so the request acts on that app
+    /// and not on Freefall.
+    var returnTo: NSRunningApplication?
+    /// The talk key opened the popover (it took the focus from that app).
+    var openedByKey = false
 
     func applicationDidFinishLaunching(_ n: Notification) {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -31,33 +37,100 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         popover.behavior = .transient
         popover.delegate = self
         popover.contentViewController = NSHostingController(rootView: PopoverView(
-            state: state, openSettings: { [weak self] in self?.show("settings") }, openHistory: { [weak self] in self?.show("history") }))
+            state: state, openSettings: { [weak self] in self?.show("settings") }, openHistory: { [weak self] in self?.show("history") },
+            submit: { [weak self] in self?.submit($0) }))
 
         state.overlay.model.visible = state.showBuddy
         state.overlay.model.followPointer = state.followCursor
         state.overlay.show()
         labelObserver = state.$label.sink { [weak self] s in
             self?.statusItem?.button?.image = StatusIcon.image(running: s != .idle)
-            self?.statusItem?.button?.setAccessibilityLabel(s == .idle ? "Freefall" : "Freefall, \(s.word)")
+            self?.statusItem?.button?.setAccessibilityLabel(s == .idle ? "Freefall" : "Freefall，\(s.word)")
         }
 
-        hotkey = Hotkey(keyCode: UInt32(kVK_Space), modifiers: UInt32(controlKey),
-                        down: { [weak self] in self?.state.startListening() },
-                        up: { [weak self] in self?.state.stopListening() })
-        if !state.onboarded { show("onboarding") } else { state.connect() }
+        let key = Hotkey(keyCode: UInt32(TalkKey.keyCode), modifiers: UInt32(TalkKey.modifiers),
+                         down: { [weak self] in self?.state.startListening() },
+                         up: { [weak self] in self?.state.stopListening() })
+        hotkey = key
+        state.hotkeyNote = TalkKey.conflict(registered: key.registered, system: Hotkey.systemShortcuts())
+        state.presentDraft = { [weak self] in self?.presentDraft() }
+        // Nothing connects or captures the screen until the user asks for something.
+        if !state.onboarded { show("onboarding") }
     }
 
     func applicationWillTerminate(_ n: Notification) {
+        state.cancelListening()
         state.session?.close()
         state.brain.stop()  // only stops a brain this app started
     }
 
     @objc func togglePopover() {
-        guard let b = statusItem?.button else { return }
-        if popover.isShown { popover.performClose(nil) } else { popover.show(relativeTo: b.bounds, of: b, preferredEdge: .minY) }
+        if popover.isShown { popover.performClose(nil) } else { showPopover(byKey: false) }
+    }
+
+    func showPopover(byKey: Bool) {
+        guard let b = statusItem?.button, !popover.isShown else { return }
+        let front = NSWorkspace.shared.frontmostApplication
+        returnTo = front?.processIdentifier == ProcessInfo.processInfo.processIdentifier ? nil : front
+        openedByKey = byKey
+        popover.show(relativeTo: b.bounds, of: b, preferredEdge: .minY)
+    }
+
+    /// The talk key was released (or voice input has something to say): show
+    /// the draft in the popover with the keyboard focus, so it can be edited
+    /// and sent with Return or 发送.
+    func presentDraft() {
+        showPopover(byKey: true)
+        NSApp.activate(ignoringOtherApps: true)
+        state.draftFocus += 1
+    }
+
+    /// Give the focus back to the app the user was in. Not when Freefall is
+    /// no longer in front: a click on another app already chose where it goes.
+    func handBack() {
+        guard let app = returnTo else { return }
+        returnTo = nil
+        guard NSApp.isActive else { return }
+        NSApp.yieldActivation(to: app)
+        app.activate(options: [])
+    }
+
+    /// Return or 发送 in the popover. After the talk key, and always with
+    /// 本机识屏 (it acts on the app in front), the popover closes and the
+    /// focus goes back before the request is sent. A popover opened by hand
+    /// with a cloud model stays open, as before.
+    func submit(_ text: String) {
+        if LocalVision.isLocal(state.provider), state.effectiveMode != .dryRun, returnTo == nil {
+            state.voiceNote = "请先切到目标应用，再打开 Freefall。"
+            return
+        }
+        guard popover.isShown, returnTo != nil, openedByKey || LocalVision.isLocal(state.provider) else {
+            state.ask(text)
+            return
+        }
+        let ticket = state.connectTicket
+        let expected = returnTo?.processIdentifier
+        state.cancelListening()
+        popover.performClose(nil)
+        handBack()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+            guard let self, ticket == self.state.connectTicket, !self.popover.isShown else { return }
+            guard self.state.effectiveMode == .dryRun || NSWorkspace.shared.frontmostApplication?.processIdentifier == expected else {
+                self.state.overlay.model.showError("目标窗口已变化，已取消操作。")
+                return
+            }
+            self.state.ask(text)
+        }
+    }
+
+    func popoverDidClose(_ n: Notification) {
+        if openedByKey { handBack() }  // dismissed without sending
+        returnTo = nil
+        openedByKey = false
     }
 
     func show(_ name: String) {
+        returnTo = nil  // a Freefall window takes the focus next
         popover.performClose(nil)
         if let w = windows[name] {
             w.makeKeyAndOrderFront(nil)
@@ -66,7 +139,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         let w = AppWindows.make(name, state: state) { [weak self] in
             self?.windows[name]?.close()
-            self?.state.connect()
         }
         w.isReleasedWhenClosed = false
         w.center()
@@ -87,11 +159,11 @@ enum AppWindows {
             style.insert(.fullSizeContentView)
         case "settings":
             view = AnyView(SettingsView(state: state))
-            title = "Settings"
+            title = "设置"
             style.insert(.fullSizeContentView)
         case "history":
             view = AnyView(HistoryView(state: state))
-            title = "History"
+            title = "历史"
             style.insert(.fullSizeContentView)
         default:
             view = AnyView(PopoverView(state: state).background(.regularMaterial))
@@ -146,6 +218,8 @@ final class Hotkey {
     var handler: EventHandlerRef?
     let down: () -> Void
     let up: () -> Void
+    /// False when the system refused the key (another program holds it).
+    private(set) var registered = false
 
     init(keyCode: UInt32, modifiers: UInt32, down: @escaping () -> Void, up: @escaping () -> Void) {
         self.down = down
@@ -159,7 +233,18 @@ final class Hotkey {
             if GetEventKind(event) == UInt32(kEventHotKeyPressed) { hk.down() } else { hk.up() }
             return noErr
         }, 2, &types, me, &handler)
-        RegisterEventHotKey(keyCode, modifiers, EventHotKeyID(signature: OSType(0x4646_4C4C), id: 1), GetApplicationEventTarget(), 0, &ref)
+        let status = RegisterEventHotKey(keyCode, modifiers, EventHotKeyID(signature: OSType(0x4646_4C4C), id: 1), GetApplicationEventTarget(), 0, &ref)
+        registered = status == noErr && ref != nil
+    }
+
+    /// The system's own shortcuts and whether each is on, to warn about a clash. Read only.
+    static func systemShortcuts() -> [TalkKey.SystemShortcut] {
+        var out: Unmanaged<CFArray>?
+        guard CopySymbolicHotKeys(&out) == noErr, let list = out?.takeRetainedValue() as? [[String: Any]] else { return [] }
+        return list.compactMap { d in
+            guard let code = d["kHISymbolicHotKeyCode"] as? Int, let mods = d["kHISymbolicHotKeyModifiers"] as? Int else { return nil }
+            return TalkKey.SystemShortcut(keyCode: code, modifiers: mods, enabled: d["kHISymbolicHotKeyEnabled"] as? Bool ?? false)
+        }
     }
 
     deinit {

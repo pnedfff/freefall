@@ -9,6 +9,8 @@ public struct SessionConfig {
     public var targetApp: String?
     public var capture = CaptureOptions()
     public var captureEnabled = true
+    /// The local text planner needs one fresh session per request, not a continuous feed.
+    public var singleRequest = false
     /// Without an overlay (freefall-client), confirmations are answered by this policy.
     public var autoConfirm: Bool? = nil
     public var staleMs: Double = 1500
@@ -73,6 +75,9 @@ public final class ClientSession {
     }
 
     var queue: [WireCommand] = []
+    private var localInputTarget: AXNode?
+    private var localApproval: String?
+    private var pendingApproval: (id: String, command: String?)?
     var inFlight: WireCommand?
     let work = DispatchQueue(label: "freefall.exec")
     let axWork = DispatchQueue(label: "freefall.ax")
@@ -113,8 +118,8 @@ public final class ClientSession {
             DispatchQueue.main.async { self?.userInput(d) }
         }
         if !t.start() {
-            if config.mode == .drive {
-                events.disconnected("Drive requires Input Monitoring")
+            if config.mode == .drive || (config.singleRequest && config.mode != .dryRun) {
+                events.disconnected("请允许输入监控，以便连按两次 Esc 停止操作。")
                 return
             }
             events.log("input tap unavailable; user takeover detection is off")
@@ -123,7 +128,13 @@ public final class ClientSession {
         connection.connect()
         overlay?.model.onStop = { [weak self] in self?.userStop() }
         overlay?.model.onConfirm = { [weak self] id, ok in
-            self?.send(EventType.confirmReply, ConfirmReply(confirmID: id, approved: ok))
+            guard let self else { return }
+            if self.config.singleRequest {
+                guard self.pendingApproval?.id == id else { return }
+                self.localApproval = ok ? self.pendingApproval?.command : nil
+                self.pendingApproval = nil
+            }
+            self.send(EventType.confirmReply, ConfirmReply(confirmID: id, approved: ok))
         }
         installCrashRelease()
     }
@@ -153,7 +164,7 @@ public final class ClientSession {
         }
         connection.send(Envelope(type: EventType.sessionCreate, ts: clock.now(), data: data))
         events.log("connected to brain, mode \(config.mode.rawValue)")
-        if config.captureEnabled { startCapture() }
+        if config.captureEnabled && !config.singleRequest { startCapture() }
         stateTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.publishState() }
     }
 
@@ -225,6 +236,13 @@ public final class ClientSession {
     }
 
     public func sendText(_ text: String) {
+        if config.singleRequest {
+            guard !capturing else { return }
+            if config.mode != .dryRun, text.contains("输入") {
+                localInputTarget = AXNode.systemWide.focused
+            }
+            if config.captureEnabled { startCapture() }
+        }
         resumeInput()
         send(EventType.inputTextAppend, ["text": text])
     }
@@ -384,6 +402,7 @@ public final class ClientSession {
     }
 
     func confirm(_ r: ConfirmRequest) {
+        if config.singleRequest { pendingApproval = (r.confirm_id, r.cmd_id) }
         if let o = overlay {
             o.model.requestConfirm(id: r.confirm_id, summary: r.summary, countdown: min(r.countdown_s, 10))
         } else {
@@ -425,6 +444,28 @@ public final class ClientSession {
             finish(cmd, ExecOutcome(ok: false, error: "bad_command: \(reason)", via: "none"))
             return
         }
+        if config.singleRequest && backend.mode != .dryRun {
+            switch command {
+            case .click, .type:
+                guard localApproval == cmd.cmd_id else {
+                    finish(cmd, ExecOutcome(ok: false, error: "confirmation_required", via: "none"))
+                    return
+                }
+                localApproval = nil
+            case .scroll, .move, .done: break
+            default:
+                finish(cmd, ExecOutcome(ok: false, error: "unsupported_local_command", via: "none"))
+                return
+            }
+            if case .type = command {
+                guard let expected = localInputTarget, let current = AXNode.systemWide.focused,
+                      current.pid != ProcessInfo.processInfo.processIdentifier,
+                      current.isText, !current.isSecure, CFEqual(expected.element, current.element) else {
+                    finish(cmd, ExecOutcome(ok: false, error: "input_target_changed", via: "none"))
+                    return
+                }
+            }
+        }
         if let pt = command.point, history.isStale(seq: cmd.frame_seq, now: clock.now(), point: pt) {
             finish(cmd, ExecOutcome(ok: false, error: "stale_target", via: "none"))
             return
@@ -445,8 +486,16 @@ public final class ClientSession {
         }
         let run = { [weak self] in
             guard let self, self.generation == ticket else { return }
+            if self.config.singleRequest, backend.mode != .dryRun, let pt = command.point,
+               (cmd.frame_seq.flatMap { self.frames[$0] } == nil ||
+                self.history.isStale(seq: cmd.frame_seq, now: self.clock.now(), point: pt)) {
+                self.finish(cmd, ExecOutcome(ok: false, error: "stale_target", via: "none"))
+                return
+            }
             self.work.async {
-                let out = backend.execute(command, mapping: mapping)
+                // Locating text moves only the companion, even in Drive.
+                let displayOnly = self.config.singleRequest && command.verb == "move"
+                let out = (displayOnly ? self.simulation : backend).execute(command, mapping: mapping)
                 DispatchQueue.main.async {
                     if self.generation == ticket { self.finish(cmd, out) }
                 }
@@ -497,7 +546,7 @@ public final class ClientSession {
         case .killAll:
             halt(nack: .escape)
             stopped = true
-            overlay?.model.set(state: .paused, text: "Stopped")
+            overlay?.model.set(state: .paused, text: "已停止")
         }
     }
 
@@ -510,6 +559,11 @@ public final class ClientSession {
     func halt(nack scope: NackScope?) {
         let ids = ([inFlight] + queue.map { Optional($0) }).compactMap { $0?.cmd_id }
         queue.removeAll()
+        if scope != nil {
+            pendingApproval = nil
+            localApproval = nil
+            localInputTarget = nil
+        }
         if scope == .escape { voice.flush() }
         inFlight = nil
         busy = false

@@ -15,6 +15,7 @@ public final class BrainProcess {
 
     public private(set) var process: Process?
     public private(set) var spec: String?
+    private var startedPort: Int?
     public var startTimeout: TimeInterval = 25
     /// Overrides for tests; the app uses the defaults.
     public var install: BrainLaunch.Install? = BrainProcess.readInstall()
@@ -74,7 +75,7 @@ public final class BrainProcess {
             return
         }
         queue.async { [self] in
-            if running, spec != providerSpec { stopNow() }
+            if running, spec != providerSpec || startedPort != ep.port { stopNow() }
             if Self.listening(host: ep.host, port: ep.port) {
                 let mine = running
                 DispatchQueue.main.async { done(mine ? .started : .alreadyRunning) }
@@ -99,6 +100,11 @@ public final class BrainProcess {
         p.executableURL = URL(fileURLWithPath: cmd.executable)
         p.arguments = cmd.arguments
         var env = ProcessInfo.processInfo.environment
+        if providerSpec == "vision:zh" {
+            // A GUI launched from a terminal must not inherit API routing or keys.
+            env = env.filter { ["HOME", "USER", "PATH", "TMPDIR", "LANG", "LC_ALL"].contains($0.key) }
+            env["PYTHONSAFEPATH"] = "1"
+        }
         for (k, v) in keys where !v.isEmpty { env[k] = v }
         env["PYTHONUNBUFFERED"] = "1"
         p.environment = env
@@ -115,6 +121,7 @@ public final class BrainProcess {
         }
         process = p
         spec = providerSpec
+        startedPort = port
         let deadline = Date().addingTimeInterval(startTimeout)
         while Date() < deadline {
             if Self.listening(host: host, port: port) { return .started }

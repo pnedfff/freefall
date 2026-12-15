@@ -25,6 +25,22 @@ import Testing
         #expect(backend("dry-run") == nil)
     }
 
+    @Test func singleRequestRejectsUnapprovedOrUnsupportedCommands() {
+        var config = SessionConfig()
+        config.singleRequest = true
+        config.mode = .background
+        config.captureEnabled = false
+        let session = ClientSession(config: config)
+        var errors: [String] = []
+        session.events.commandDone = { _, result in errors.append(result.error ?? "unexpected success") }
+        for line in ["click 20 30", "type \"你好\"", "press return", "scroll 5 5 0 120"] {
+            session.queue = [WireCommand(cmdID: "test", line: line, frameSeq: 17, mode: "background")]
+            session.pump()
+        }
+        #expect(errors == ["confirmation_required", "confirmation_required", "unsupported_local_command", "stale_target"])
+        #expect(session.executor.postedCount == 0)
+    }
+
     @Test func failedChordReleasesPostedModifier() {
         final class FailingPoster: EventPoster {
             var sent = [OSEvent]()

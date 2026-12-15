@@ -1,0 +1,145 @@
+<Window x:Class="Freefall.Desktop.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Freefall · 中文语音操作"
+        Width="460"
+        SizeToContent="Height"
+        ResizeMode="CanMinimize"
+        Topmost="True"
+        WindowStartupLocation="Manual"
+        Background="{StaticResource PageBrush}"
+        Foreground="{StaticResource TextBrush}"
+        FontFamily="Microsoft YaHei UI, Segoe UI"
+        FontSize="13"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True"
+        TextOptions.TextFormattingMode="Display"
+        PreviewKeyDown="Window_PreviewKeyDown">
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+    <StackPanel Margin="18,14,18,16">
+
+        <DockPanel LastChildFill="False">
+            <TextBlock DockPanel.Dock="Left" Text="Freefall" FontSize="20" FontWeight="SemiBold" />
+            <TextBlock DockPanel.Dock="Left" Text="中文语音操作" Style="{StaticResource Caption}" VerticalAlignment="Bottom" Margin="8,0,0,4" />
+            <Border DockPanel.Dock="Right" Background="#E7EDFF" CornerRadius="6" Padding="8,3" VerticalAlignment="Center">
+                <TextBlock x:Name="HotkeyHint" Text="Ctrl + Alt + Space" Foreground="{StaticResource AccentBrush}" FontSize="12" FontWeight="SemiBold" />
+            </Border>
+        </DockPanel>
+
+        <Border x:Name="NoticeBar" Visibility="Collapsed" Background="#FFF4E5" BorderBrush="#F2C078" BorderThickness="1" CornerRadius="8" Padding="10,8" Margin="0,10,0,0">
+            <TextBlock x:Name="NoticeText" TextWrapping="Wrap" Foreground="#8A4B00" />
+        </Border>
+
+        <!-- 目标窗口 -->
+        <Border Style="{StaticResource Card}">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel VerticalAlignment="Center">
+                    <TextBlock Text="目标窗口" Style="{StaticResource Caption}" />
+                    <TextBlock x:Name="TargetTitle" Text="尚未捕获" FontSize="15" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="0,3,0,0" />
+                    <TextBlock x:Name="TargetMeta" Text="先切到要操作的窗口，再按 Ctrl+Alt+Space" Style="{StaticResource Caption}" TextTrimming="CharacterEllipsis" Margin="0,2,0,0" />
+                </StackPanel>
+                <Button x:Name="CaptureButton"
+                        Grid.Column="1"
+                        Content="选择窗口"
+                        Margin="12,0,0,0"
+                        VerticalAlignment="Center"
+                        ToolTip="把上一个前台窗口设为目标，不打开麦克风"
+                        Click="CaptureButton_Click" />
+            </Grid>
+        </Border>
+
+        <!-- 指令草稿 -->
+        <Border Style="{StaticResource Card}">
+            <StackPanel>
+                <TextBlock Text="指令草稿 · 可编辑，不会自动执行" Style="{StaticResource Caption}" />
+                <Grid Margin="0,6,0,0">
+                    <TextBox x:Name="DraftBox"
+                             Style="{StaticResource DraftBox}"
+                             MaxLength="220"
+                             TextChanged="DraftBox_TextChanged"
+                             KeyDown="DraftBox_KeyDown" />
+                    <TextBlock x:Name="DraftHint"
+                               Text="例如：点击 搜索"
+                               Foreground="#A0A8B5"
+                               FontSize="15"
+                               Margin="13,0,0,0"
+                               VerticalAlignment="Center"
+                               IsHitTestVisible="False" />
+                </Grid>
+                <ProgressBar x:Name="ActivityBar"
+                             Height="3"
+                             Margin="0,8,0,0"
+                             Visibility="Hidden"
+                             BorderThickness="0"
+                             Background="Transparent"
+                             Foreground="{StaticResource AccentBrush}" />
+                <TextBlock x:Name="StatusText"
+                           Text="说出或输入一条指令，然后预演。"
+                           Style="{StaticResource Caption}"
+                           TextWrapping="Wrap"
+                           Margin="0,6,0,0" />
+                <Grid Margin="0,10,0,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <Button x:Name="ListenButton"
+                            ToolTip="用普通话说出指令，识别结果只会填入草稿"
+                            Click="ListenButton_Click">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE720;" VerticalAlignment="Center" Margin="0,1,6,0" />
+                            <TextBlock x:Name="ListenLabel" Text="听写" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                    <Button x:Name="PreviewButton"
+                            Grid.Column="2"
+                            Style="{StaticResource PrimaryButton}"
+                            Content="预演（不执行）"
+                            ToolTip="只读取目标窗口并展示将要做什么，不产生任何操作"
+                            Click="PreviewButton_Click" />
+                </Grid>
+            </StackPanel>
+        </Border>
+
+        <!-- 预演结果与确认 -->
+        <Border x:Name="ResultCard" Style="{StaticResource Card}" Visibility="Collapsed">
+            <StackPanel>
+                <TextBlock x:Name="ResultTitle" FontSize="14" FontWeight="SemiBold" TextWrapping="Wrap" />
+                <TextBlock x:Name="ResultDetail" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" Margin="0,4,0,0" />
+                <ScrollViewer x:Name="MatchScroll" MaxHeight="176" VerticalScrollBarVisibility="Auto" Margin="0,8,0,0" Visibility="Collapsed">
+                    <ItemsControl x:Name="MatchList">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border Background="#F5F7FB" CornerRadius="6" Padding="9,6" Margin="0,0,0,4">
+                                    <StackPanel>
+                                        <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis" />
+                                        <TextBlock Text="{Binding Meta}" Style="{StaticResource Caption}" TextTrimming="CharacterEllipsis" Margin="0,1,0,0" />
+                                    </StackPanel>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </ScrollViewer>
+                <StackPanel x:Name="ConfirmPanel" Visibility="Collapsed" Margin="0,8,0,0">
+                    <Button x:Name="ConfirmButton"
+                            Style="{StaticResource ConfirmButton}"
+                            Content="确认执行这一步"
+                            ToolTip="重新核对窗口、控件与草稿后，执行上面这一步"
+                            Click="ConfirmButton_Click" />
+                    <TextBlock x:Name="ExpiryText" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,6,0,0" />
+                </StackPanel>
+            </StackPanel>
+        </Border>
+
+        <TextBlock Style="{StaticResource Caption}"
+                   TextWrapping="Wrap"
+                   Margin="2,12,0,0"
+                   Text="查找 X · 点击 X · 向下滚动 · 向上滚动 · 输入 X　|　Enter 仅预演 · Esc 取消" />
+    </StackPanel>
+    </ScrollViewer>
+</Window>

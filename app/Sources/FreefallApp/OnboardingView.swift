@@ -2,22 +2,24 @@ import FreefallClient
 import FreefallCore
 import SwiftUI
 
-/// One page per permission, then pick a model, a dry run, and "Say hi".
+/// Voice, one page per permission, then pick a model, a dry run, and the talk key.
 /// 540 x 470, hidden title bar.
 struct OnboardingView: View {
     enum Page: Int, CaseIterable { case microphone, screen, accessibility, model, tryIt, sayHi }
 
     @ObservedObject var state: AppState
     @StateObject var perms = PermissionsModel()
-    @State var page: Page = .microphone
-    @State var replied = false
-    @State var keyDraft = ""
-    @State var keySaved = false
+    @ViewState var page: Page = .microphone
+    @ViewState var replied = false
+    @ViewState var keyDraft = ""
+    @ViewState var keySaved = false
+    @ViewState var replacing = false
+    @ViewState var saveFailed = false
     var finish: () -> Void = {}
 
     var body: some View {
         VStack(spacing: 0) {
-            art.frame(height: page == .sayHi ? 260 : page == .model ? 160 : 200).clipped()
+            art.frame(height: page == .sayHi ? 145 : page == .model ? 160 : 200).clipped()
             VStack(alignment: .leading, spacing: 0) {
                 progress.padding(.bottom, 14)
                 content
@@ -35,14 +37,15 @@ struct OnboardingView: View {
         .onAppear { perms.poll() }
         .onChange(of: granted) { _, g in
             if g, isPermissionPage {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { next() }
+                let here = page
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { if page == here && granted { next() } }
             }
         }
     }
 
     var granted: Bool {
         switch page {
-        case .microphone: return perms.microphone
+        case .microphone: return perms.voice
         case .screen: return perms.screen
         case .accessibility: return perms.accessibility
         case .model, .tryIt, .sayHi: return false
@@ -64,39 +67,39 @@ struct OnboardingView: View {
                         .frame(width: 16, height: 3)
                 }
             }
-            Text("Step \(page.rawValue + 1) of \(Page.allCases.count)").font(T.caption).foregroundStyle(P.ink3)
+            Text("第 \(page.rawValue + 1) 步，共 \(Page.allCases.count) 步").font(T.caption).foregroundStyle(P.ink3)
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Step \(page.rawValue + 1) of \(Page.allCases.count)")
+        .accessibilityLabel("第 \(page.rawValue + 1) 步，共 \(Page.allCases.count) 步")
     }
 
     struct Copy { let title, body, pane, waiting: String }
     var copy: Copy {
         switch page {
         case .microphone:
-            return Copy(title: "Let Freefall hear you", body: "Freefall listens only while you hold the talk keys. Audio goes to the model you pick and nowhere else.",
-                        pane: "Privacy_Microphone", waiting: "Waiting for Microphone")
+            return Copy(title: "用普通话说指令", body: "按住 \(TalkKey.label) 说话。语音只在这台 Mac 上转成文字草稿，由你确认后才执行。不授权也可以直接打字。",
+                        pane: "", waiting: "需要麦克风和语音识别两项权限；只在你点“授权语音”或第一次按住说话时询问。")
         case .screen:
-            return Copy(title: "Let Freefall see your screen", body: "Freefall looks at your screen only while a task runs, so it knows where to click. Frames go to the model you pick and nowhere else.",
-                        pane: "Privacy_ScreenCapture", waiting: "Waiting for Screen Recording")
+            return Copy(title: "允许查看屏幕", body: "执行指令时要录屏来识别屏幕内容，预演也一样。本机识屏只在这台 Mac 上处理；云模型可能把画面发给所选服务。",
+                        pane: "Privacy_ScreenCapture", waiting: "等待“屏幕录制”权限")
         case .accessibility:
-            return Copy(title: "Let Freefall use your apps", body: "Accessibility lets Freefall press buttons and type for you, and stop the moment you touch the mouse or keyboard.",
-                        pane: "Privacy_Accessibility", waiting: "Waiting for Accessibility")
+            return Copy(title: "允许操作应用", body: "预演可以跳过。实际点击或输入需要辅助功能权限；后台模式不会因鼠标移动而停止。",
+                        pane: "Privacy_Accessibility", waiting: "等待“辅助功能”权限")
         case .model:
-            return Copy(title: "Pick a model", body: "Any provider works. Your key goes to the login Keychain and is handed only to the brain on this Mac.",
+            return Copy(title: "选择模型", body: "默认的“本机识屏”不需要 API Key。云模型的密钥存入登录钥匙串，只交给这台 Mac 上的 Freefall 服务。",
                         pane: "", waiting: "")
         case .tryIt:
-            return Copy(title: "Try a dry run", body: "Freefall looks at your screen and plans its steps. Dry run: it draws where it would act and clicks nothing.",
+            return Copy(title: "预演一次", body: "让主屏幕上只出现一个“搜索”按钮，再试“\(LocalVision.tryPhrase)”。预演会识别画面并标出目标，不点击。",
                         pane: "", waiting: "")
         case .sayHi:
-            return Copy(title: "Say hi", body: "Hold the two keys and say hello. Let go when you are done.", pane: "", waiting: "")
+            return Copy(title: "按住说话", body: "按住这三个键说“\(LocalVision.tryPhrase)”，松开后文字出现在菜单栏弹窗里，可修改；核对后按回车提交。", pane: "", waiting: "")
         }
     }
 
     @ViewBuilder var content: some View {
         let c = copy
         Text(c.title).font(T.display).tracking(-0.4).foregroundStyle(P.ink).padding(.bottom, 8)
-        Text(c.body).font(T.body).foregroundStyle(P.ink2).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+        Text(c.body).font(T.body).foregroundStyle(P.ink2).lineLimit(3).fixedSize(horizontal: false, vertical: true)
             .padding(.bottom, page == .model ? 12 : 18)
         if page == .model {
             modelPicker
@@ -106,27 +109,51 @@ struct OnboardingView: View {
             HStack(spacing: 8) {
                 keycap("control", "⌃", lit: state.listening)
                 Text("+").font(T.body).foregroundStyle(P.ink3)
+                keycap("option", "⌥", lit: state.listening)
+                Text("+").font(T.body).foregroundStyle(P.ink3)
                 keycap(nil, "space", lit: state.listening, wide: true)
             }
-            .padding(.bottom, 16)
+            .padding(.bottom, 12)
+            if let note = state.hotkeyNote {
+                Text(note).font(T.callout).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true).padding(.bottom, 10)
+            }
             HStack(spacing: 10) {
-                Button(replied ? "Start using Freefall" : "Start using Freefall") {
+                Button("开始使用") {
                     state.onboarded = true
                     finish()
                 }
                 .buttonStyle(PrimaryButton())
-                Button("Skip for now") { state.onboarded = true; finish() }.buttonStyle(LinkButton())
+            }
+        } else if page == .microphone {
+            // Voice is optional, and the system prompts only appear after this button or a press of the talk key.
+            HStack(spacing: 10) {
+                if granted {
+                    Button("继续") { next() }.buttonStyle(PrimaryButton())
+                } else {
+                    Button("授权语音") { state.requestVoiceAccess() }.buttonStyle(PrimaryButton())
+                    Button("以后再说") { next() }.buttonStyle(SecondaryButton())
+                }
+            }
+            .padding(.bottom, 14)
+            HStack(alignment: .top, spacing: 6) {
+                if granted {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(P.landed).font(.system(size: 12))
+                    Text("已授权").font(T.callout).foregroundStyle(P.ink2)
+                } else {
+                    Text(state.voiceNote ?? c.waiting).font(T.callout).foregroundStyle(P.ink2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         } else {
             HStack(spacing: 10) {
-                Button("Open System Settings") { PermissionsModel.open(c.pane) }.buttonStyle(PrimaryButton())
-                Button("Not now") { next() }.buttonStyle(SecondaryButton())
+                Button("打开系统设置") { PermissionsModel.open(c.pane) }.buttonStyle(PrimaryButton())
+                Button("暂不") { next() }.buttonStyle(SecondaryButton())
             }
             .padding(.bottom, 14)
             HStack(spacing: 6) {
                 if granted {
                     Image(systemName: "checkmark.circle.fill").foregroundStyle(P.landed).font(.system(size: 12))
-                    Text("Done").font(T.callout).foregroundStyle(P.ink2)
+                    Text("已授权").font(T.callout).foregroundStyle(P.ink2)
                 } else {
                     ProgressView().controlSize(.mini)
                     Text(c.waiting).font(T.callout).foregroundStyle(P.ink2)
@@ -137,57 +164,62 @@ struct OnboardingView: View {
 
     // MARK: - Pick a model
 
-    var chosen: BrainLaunch.Provider { BrainLaunch.provider(named: state.provider) }
-    var hasKey: Bool { chosen.keyAccount.map { KeychainStore.has(account: $0) } ?? true }
+    /// 本机识屏 has no key, and asking about it never reaches the Keychain.
+    var hasKey: Bool { state.keyAccount.map { KeychainStore.has(account: $0) } ?? true }
 
     @ViewBuilder var modelPicker: some View {
         let _ = keySaved  // re-read the Keychain after Save
         HStack(spacing: 8) {
-            Picker("", selection: Binding(get: { chosen.name }, set: { name in
-                state.provider = name
-                state.model = BrainLaunch.provider(named: name).defaultModel
+            Picker("", selection: Binding(get: { state.provider }, set: { name in
+                state.selectProvider(name)
+                replacing = false
+                saveFailed = false
                 keyDraft = ""
             })) {
-                ForEach(BrainLaunch.providers, id: \.name) { Text($0.name).tag($0.name) }
+                ForEach(LocalVision.providerNames, id: \.self) { Text($0).tag($0) }
             }
             .labelsHidden().frame(width: 130)
-            .accessibilityLabel("Provider")
-            TextField("Model", text: $state.model).font(T.mono).textFieldStyle(.roundedBorder)
-                .accessibilityLabel("Model")
+            .accessibilityLabel("模型来源")
+            TextField("模型", text: $state.model).font(T.mono).textFieldStyle(.roundedBorder)
+                .disabled(LocalVision.isLocal(state.provider))
+                .onSubmit { state.brainSettingsChanged() }
+                .accessibilityLabel("模型")
         }
         .padding(.bottom, 8)
-        if let account = chosen.keyAccount {
+        if let account = state.keyAccount {
             HStack(spacing: 8) {
-                if hasKey && keyDraft.isEmpty {
+                if hasKey && !replacing {
                     Image(systemName: "checkmark.circle.fill").foregroundStyle(P.landed).font(.system(size: 12))
-                    Text("\(account) saved in Keychain").font(T.callout).foregroundStyle(P.ink2)
+                    Text("\(account) 已存入钥匙串").font(T.callout).foregroundStyle(P.ink2)
                     Spacer()
-                    Button("Replace") { KeychainStore.delete(account: account); keySaved.toggle() }.buttonStyle(LinkButton())
+                    Button("更换") { replacing = true }.buttonStyle(LinkButton())
                 } else {
-                    SecureField("Paste your \(chosen.name) key", text: $keyDraft).textFieldStyle(.roundedBorder)
+                    SecureField("粘贴 \(state.provider) 的密钥", text: $keyDraft).textFieldStyle(.roundedBorder)
                         .onSubmit(saveKey)
-                    Button("Save", action: saveKey).buttonStyle(SecondaryButton()).disabled(keyDraft.isEmpty)
+                    Button("保存", action: saveKey).buttonStyle(SecondaryButton()).disabled(keyDraft.isEmpty)
                 }
             }
             .padding(.bottom, 6)
         }
-        Text(chosen.keyHint).font(T.caption).foregroundStyle(P.ink3).padding(.bottom, 12)
+        if saveFailed { Text("密钥保存失败，请重试。").foregroundStyle(.red) }
+        Text(LocalVision.hint(provider: state.provider)).font(T.caption).foregroundStyle(P.ink3)
+            .fixedSize(horizontal: false, vertical: true).padding(.bottom, 12)
         HStack(spacing: 10) {
-            Button("Continue") { next() }.buttonStyle(PrimaryButton())
+            Button("继续") { next() }.buttonStyle(PrimaryButton())
             if !hasKey {
-                Button("Use the Demo model") {
-                    state.provider = "Demo"
-                    state.model = "demo"
-                }.buttonStyle(LinkButton())
+                Button("改用本机识屏") { state.selectProvider(LocalVision.providerName) }.buttonStyle(LinkButton())
+                Button("改用演示模型") { state.selectProvider("Demo") }.buttonStyle(LinkButton())
             }
         }
     }
 
     func saveKey() {
-        guard let account = chosen.keyAccount else { return }
+        guard let account = state.keyAccount else { return }
         let k = keyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !k.isEmpty else { return }
-        _ = KeychainStore.save(k, account: account)
+        saveFailed = !KeychainStore.save(k, account: account)
+        guard !saveFailed else { return }
+        replacing = false
         keyDraft = ""
         keySaved.toggle()
         state.brainSettingsChanged()
@@ -200,30 +232,32 @@ struct OnboardingView: View {
             switch state.demo {
             case .idle:
                 Image(systemName: "eye").foregroundStyle(P.ink3).font(.system(size: 12))
-                Text("Model: \(state.providerSpec)").font(T.callout).foregroundStyle(P.ink2).lineLimit(1)
+                Text("模型：\(state.provider)（\(state.providerSpec)）").font(T.callout).foregroundStyle(P.ink2)
+                    .fixedSize(horizontal: false, vertical: true)
             case .running:
                 ProgressView().controlSize(.mini)
-                Text(state.brainNote ?? (state.status == .connected ? "Planning on your screen" : "Connecting"))
-                    .font(T.callout).foregroundStyle(P.ink2).lineLimit(1)
+                Text(state.brainNote ?? (state.status == .connected ? "正在识别屏幕并规划" : "连接中"))
+                    .font(T.callout).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)
             case .done(let n, let said):
                 Image(systemName: "checkmark.circle.fill").foregroundStyle(P.landed).font(.system(size: 12))
-                Text((said.isEmpty ? "" : "\u{201C}\(said)\u{201D}\n") + "Planned \(n) step\(n == 1 ? "" : "s"). Nothing was clicked or typed.")
-                    .font(T.callout).foregroundStyle(P.ink2).lineLimit(3)
+                Text((said.isEmpty ? "" : "\u{201C}\(said)\u{201D}\n") + "规划了 \(n) 步，没有点击或输入。")
+                    .font(T.callout).foregroundStyle(P.ink2).lineLimit(4).fixedSize(horizontal: false, vertical: true)
             case .failed(let why):
                 Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(P.cutaway).font(.system(size: 12))
-                Text(why).font(T.callout).foregroundStyle(P.ink2).lineLimit(2).textSelection(.enabled)
+                Text(why).font(T.callout).foregroundStyle(P.ink2).lineLimit(4).fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
             }
         }
         .frame(minHeight: 34, alignment: .topLeading)
         .padding(.bottom, 12)
         HStack(spacing: 10) {
             if case .done = state.demo {
-                Button("Continue") { next() }.buttonStyle(PrimaryButton())
-                Button("Run again") { state.runDemo() }.buttonStyle(SecondaryButton())
+                Button("继续") { next() }.buttonStyle(PrimaryButton())
+                Button("再试一次") { state.runDemo() }.buttonStyle(SecondaryButton())
             } else {
-                Button("Run a dry run") { state.runDemo() }.buttonStyle(PrimaryButton())
+                Button("开始预演") { state.runDemo() }.buttonStyle(PrimaryButton())
                     .disabled(state.demo == .running)
-                Button("Skip") { next() }.buttonStyle(SecondaryButton())
+                Button("跳过") { next() }.buttonStyle(SecondaryButton())
             }
         }
     }
@@ -244,10 +278,10 @@ struct OnboardingView: View {
     struct Chip { let name: String; let x: CGFloat; let y: CGFloat }
     static let chips = [Chip(name: "OpenRouter", x: -150, y: -24), Chip(name: "OpenAI", x: -55, y: 14),
                         Chip(name: "Anthropic", x: 55, y: -24), Chip(name: "Gemini", x: 150, y: 14),
-                        Chip(name: "Local", x: 0, y: -56)]
+                        Chip(name: LocalVision.providerName, x: 0, y: -56)]
 
     func providerChip(_ name: String, x: CGFloat, y: CGFloat) -> some View {
-        let on = name == chosen.name
+        let on = name == state.provider
         return Text(name).font(.system(size: 12, weight: .semibold)).foregroundStyle(Color.black.opacity(0.75))
             .padding(.horizontal, 12).frame(height: 28)
             .background(Capsule().fill(Color.white.opacity(on ? 1 : 0.7)))
@@ -280,7 +314,7 @@ struct OnboardingView: View {
                 }
             case .accessibility:
                 ZStack {
-                    Text("Search").font(.system(size: 13, weight: .semibold)).foregroundStyle(.black.opacity(0.8))
+                    Text("搜索").font(.system(size: 13, weight: .semibold)).foregroundStyle(.black.opacity(0.8))
                         .padding(.horizontal, 14).frame(height: 30)
                         .background(RoundedRectangle(cornerRadius: 8).fill(.white))
                         .shadow(color: .black.opacity(0.12), radius: 6, y: 3)
@@ -299,7 +333,7 @@ struct OnboardingView: View {
                         .shadow(color: .black.opacity(0.15), radius: 10, y: 6)
                     Circle().stroke(P.canopy, style: StrokeStyle(lineWidth: 2, dash: [4, 3])).frame(width: 40, height: 40)
                         .offset(x: 40, y: 10)
-                    Text("DRY RUN").font(.system(size: 10, weight: .bold)).tracking(1).foregroundStyle(P.canopy)
+                    Text("预演").font(.system(size: 10, weight: .bold)).tracking(1).foregroundStyle(P.canopy)
                         .offset(x: -54, y: -42)
                     BuddyView(state: .working).scaleEffect(1.6).offset(x: 40 + 18, y: 10 + 18)
                 }
@@ -311,7 +345,7 @@ struct OnboardingView: View {
                     }
                     BuddyView(state: .listening, micLevel: 0.4).scaleEffect(2.4)
                     if replied {
-                        Text("Hi. I'm here when you need me.")
+                        Text("好的，文字先放进草稿。")
                             .font(T.bubble).foregroundStyle(P.ink)
                             .padding(.vertical, 9).padding(.horizontal, 12)
                             .floatingSurface(Capsule(), material: .regularMaterial)

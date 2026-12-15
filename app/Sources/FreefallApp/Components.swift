@@ -30,7 +30,7 @@ struct Keycap: View {
     }
 }
 
-/// Dry-run | Background | Drive, styled like the mock (white selected segment on a sunken track).
+/// 预演 | 后台 | 前台 (dry run, background, drive), styled like the mock (white selected segment on a sunken track).
 struct ModeSegments: View {
     @Binding var mode: InputMode
     var driveAllowed: Bool
@@ -53,7 +53,7 @@ struct ModeSegments: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help(disabled ? "Turn on Allow Drive mode in Settings first" : m.note)
+                .help(disabled ? "先在 设置 > 安全 中打开“允许前台模式”" : m.note)
                 .accessibilityLabel(m.title)
                 .accessibilityAddTraits(mode == m ? .isSelected : [])
             }
@@ -67,16 +67,16 @@ struct ModeSegments: View {
 extension InputMode {
     var title: String {
         switch self {
-        case .dryRun: return "Dry-run"
-        case .background: return "Background"
-        case .drive: return "Drive"
+        case .dryRun: return "预演"
+        case .background: return "后台"
+        case .drive: return "前台"
         }
     }
     var note: String {
         switch self {
-        case .dryRun: return "Shows what it would do. Nothing is clicked."
-        case .background: return "Works inside the target app. Your pointer stays put."
-        case .drive: return "Uses your real mouse and keyboard. Move to take over."
+        case .dryRun: return "只识别屏幕并标出目标，不点击、不输入。"
+        case .background: return "后台：会在目标应用里真实点击和输入，你的鼠标指针不动。连按两次 Esc 停止。"
+        case .drive: return "前台：用你的真实鼠标和键盘操作。连按两次 Esc 停止，动一下鼠标即可接手。"
         }
     }
 }
@@ -181,8 +181,8 @@ struct FormHeader: View {
 }
 
 func formatDuration(_ s: Double) -> String {
-    if s < 10 { return String(format: "%.1f s", s) }
-    if s < 60 { return String(format: "%.0f s", s) }
-    if s < 3600 { return String(format: "%.0f min", s / 60) }
-    return String(format: "%.0f h", s / 3600)
+    if s < 10 { return String(format: "%.1f 秒", s) }
+    if s < 60 { return String(format: "%.0f 秒", s) }
+    if s < 3600 { return String(format: "%.0f 分钟", s / 60) }
+    return String(format: "%.0f 小时", s / 3600)
 }

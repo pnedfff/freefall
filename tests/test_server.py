@@ -397,3 +397,35 @@ def test_inspect_overlay_and_say():
             assert len(await result) == 2
 
     asyncio.run(run())
+
+
+def test_vision_dry_run_and_refusal():
+    async def run():
+        async with client() as (ws, s):
+            s.cfg.provider, s.cfg.decider = "vision:zh", "local"
+            await send(ws, "input.text.append", text="向下滚动")
+            for expected in ("scroll 64 48 0 400", 'done "向下滚动"'):
+                cmd = (await until(ws, "computer.commands"))["cmds"][0]
+                assert cmd["mode"] == "dry-run" and cmd["line"] == expected
+                await ack(ws, cmd)
+            task = await until(ws, "task.updated", state="done")
+            assert "未执行" in task["notes"][-1]
+            await send(ws, "input.text.append", text="点击发送")
+            refusal = await until(ws, "task.updated", state="stopped")
+            assert "手动" in refusal["notes"][-1]
+
+    asyncio.run(run())
+
+
+def test_vision_live_text_denial_posts_nothing():
+    async def run():
+        async with client("background") as (ws, s):
+            s.cfg.provider, s.cfg.decider = "vision:zh", "local"
+            await send(ws, "input.text.append", text="输入 你好")
+            q = await until(ws, "confirm.request")
+            assert "你好" in q["summary"]
+            await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=False)
+            await until(ws, "task.updated", state="stopped")
+            assert not s.acted and not s.pending
+
+    asyncio.run(run())

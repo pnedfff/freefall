@@ -64,13 +64,18 @@ class WireGate(SafetyGate):
         s = self.s
         key = uuid.uuid4().hex
         await s.label("Waiting for you")
+        summary = cmd.raw
+        if s.cfg.provider == "vision:zh" and s.current:
+            task = s.tasks.active()
+            if task:
+                summary = task.title[:32] + ("…" if len(task.title) > 32 else "")
         approved = await s.request(
             key,
             "confirm.request",
             60,
             confirm_id=key,
             cmd_id=s.cmd_id,
-            summary=cmd.raw + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else ""),
+            summary=summary + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else ""),
             countdown_s=60,
         )
         await s.label("Working")

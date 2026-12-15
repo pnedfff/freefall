@@ -76,7 +76,7 @@ struct OverlayRootView: View {
                     .position(local(r.point))
                     .allowsHitTesting(false)
             }
-            if model.visible && onThisScreen {
+            if (model.visible || model.confirm != nil) && onThisScreen {
                 BuddyView(state: model.state, micLevel: model.micLevel, time: pose.time, breath: pose.breath,
                           burst: model.burstStart.map { pose.time - $0 })
                     .scaleEffect(pose.scale, anchor: UnitPoint(x: 16 / 28, y: 16 / 28))
@@ -99,7 +99,8 @@ struct OverlayRootView: View {
                         Color.clear.preference(key: PillFrameKey.self, value: g.frame(in: .named("overlay")))
                     })
                     .frame(width: 600, height: 60)
-                    .position(x: center.x, y: center.y + Theme.Buddy.pillGap + 15)
+                    .position(x: model.confirm == nil ? center.x : size.width / 2,
+                              y: model.confirm == nil ? center.y + Theme.Buddy.pillGap + 15 : 74)
             }
         }
         .coordinateSpace(name: "overlay")

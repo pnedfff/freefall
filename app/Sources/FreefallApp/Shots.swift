@@ -73,9 +73,9 @@ enum Shots {
     /// Sample tasks shaped like the design mock. Never saved to disk.
     static func sample() -> AppState {
         let s = AppState.shared
+        s.mode = .background  // first: a mode change resets the session state set below
         s.status = .connected
         s.label = .waiting
-        s.mode = .background
         let now = Date()
         func step(_ id: String, _ line: String, _ text: String, _ st: Step.Status, _ c: [Double], waited: Double? = nil) -> Step {
             var x = Step(id: id, line: line, text: text, status: st)
