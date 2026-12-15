@@ -8,6 +8,7 @@ struct HistoryView: View {
     @ObservedObject var state: AppState
     @ViewState var selection: String?
     @ViewState var query = ""
+    @ViewState var editingRetry: HistoryRetry?
 
     var filtered: [TaskRecord] {
         query.isEmpty ? state.tasks : state.tasks.filter { $0.title.localizedCaseInsensitiveContains(query) }
@@ -42,6 +43,11 @@ struct HistoryView: View {
         }
         .tint(P.canopy)
         .frame(width: 780, height: 520)
+        .onChange(of: selection) { _, _ in editingRetry = nil }
+        .onChange(of: state.provider) { _, _ in editingRetry = nil }
+        .onChange(of: state.lastRetry?.result) { _, id in
+            if let id, selection == state.lastRetry?.source { selection = id }
+        }
         .onAppear {
             if selection == nil { selection = (state.tasks.first { $0.state != "active" } ?? state.tasks.first)?.id }
         }
@@ -73,7 +79,7 @@ struct HistoryView: View {
                     Text(t.title).font(T.title).foregroundStyle(P.ink)
                     Text(meta(t, waited: waited)).font(T.caption).foregroundStyle(P.ink2)
                 }
-                if let replayIssue {
+                if let replayIssue, editingRetry == nil {
                     Label(replayIssue, systemImage: "info.circle")
                         .font(T.body).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)
                 }
@@ -89,19 +95,35 @@ struct HistoryView: View {
                         if i < t.steps.count - 1 { Divider().overlay(P.hairline) }
                     }
                 }
-                HStack(spacing: 8) {
-                    if replayIssue == nil {
-                        Button("用预演重放") {
-                            state.mode = .dryRun
-                            state.ask(t.title)
+                if let request = editingRetry, request.id == t.id {
+                    RetryEditor(state: state, request: request, text: request.title) { editingRetry = nil }
+                        .id(request.id)
+                } else {
+                    HStack(spacing: 10) {
+                        if let request = t.retry(for: state.provider) {
+                            Button {
+                                request.select(in: state, editor: $editingRetry)
+                            } label: {
+                                Label(request.action == .preview ? "预演重试" : request.label, systemImage: request.symbol)
+                            }
+                            .buttonStyle(PrimaryButton()).disabled(state.retryBusy)
+                            .opacity(state.retryBusy ? 0.5 : 1)
+                        }
+                        Button("复制日志") {
+                            let log = t.steps.map { "\($0.line)\t\(String(format: "%.2f s", $0.totalMs / 1000))" }.joined(separator: "\n")
+                            let detail = log.isEmpty ? (t.displayNotes.last ?? replayIssue ?? "没有执行步骤") : log
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(detail, forType: .string)
                         }.buttonStyle(SecondaryButton())
                     }
-                    Button("复制日志") {
-                        let log = t.steps.map { "\($0.line)\t\(String(format: "%.2f s", $0.totalMs / 1000))" }.joined(separator: "\n")
-                        let detail = log.isEmpty ? (t.displayNotes.last ?? replayIssue ?? "没有执行步骤") : log
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(detail, forType: .string)
-                    }.buttonStyle(SecondaryButton())
+                    if state.retrySourceID == t.id {
+                        ProgressView("正在重新预演").controlSize(.small)
+                    } else if let failure = state.retryFailure, failure.id == t.id {
+                        Label(failure.message, systemImage: "exclamationmark.triangle.fill")
+                            .font(T.callout).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)
+                    } else if state.retryBusy && t.retry(for: state.provider) != nil {
+                        Text("当前操作结束后可重试。").font(T.callout).foregroundStyle(P.ink2)
+                    }
                 }
             }
             .padding(20)

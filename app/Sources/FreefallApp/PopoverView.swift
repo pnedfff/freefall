@@ -11,6 +11,7 @@ struct PopoverView: View {
     /// Return or 发送. The app delegate hands the focus back first when the talk key opened the popover.
     var submit: ((String) -> Void)? = nil
     @FocusState var askFocused: Bool
+    @ViewState var editingRetry: HistoryRetry?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -18,30 +19,41 @@ struct PopoverView: View {
             if let note = state.brainNote, state.status == .connecting || failed {
                 brainProblem(note).padding(.horizontal, 14).padding(.bottom, 10)
             }
-            askField.padding(.horizontal, 14)
-            if let issue = draftIssue, !state.listening {
-                Label(issue, systemImage: "info.circle")
-                    .font(T.callout).foregroundStyle(P.ink2)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 14).padding(.top, 8)
+            if let request = editingRetry {
+                RetryEditor(state: state, request: request, text: request.title) { editingRetry = nil }
+                    .id(request.id).padding(.horizontal, 14).padding(.bottom, 14)
             } else {
-                voiceHint.padding(.horizontal, 14).padding(.top, 7)
+                composer
             }
-            mode.padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 12)
-            if let t = state.current {
-                Divider().overlay(P.hairline)
-                now(t).padding(14)
-            }
-            Divider().overlay(P.hairline)
-            recent.padding(14)
-            Divider().overlay(P.hairline)
-            footer.padding(.horizontal, 14).padding(.vertical, 9)
         }
         .frame(width: 360)
         .background(P.surface.opacity(Theme.Accessibility.reduceTransparency ? 1 : 0))
         .onAppear(perform: focusDraft)
-        .onChange(of: state.draftFocus) { _, _ in focusDraft() }
+        .onChange(of: state.draftFocus) { _, _ in editingRetry = nil; focusDraft() }
+        .onChange(of: state.provider) { _, _ in editingRetry = nil }
+        .onChange(of: editingRetry?.id) { _, id in if id == nil { focusDraft() } }
+    }
+
+    @ViewBuilder var composer: some View {
+        askField.padding(.horizontal, 14)
+        if let issue = draftIssue, !state.listening {
+            Label(issue, systemImage: "info.circle")
+                .font(T.callout).foregroundStyle(P.ink2)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 14).padding(.top, 8)
+        } else {
+            voiceHint.padding(.horizontal, 14).padding(.top, 7)
+        }
+        mode.padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 12)
+        if let t = state.current {
+            Divider().overlay(P.hairline)
+            now(t).padding(14)
+        }
+        Divider().overlay(P.hairline)
+        recent.padding(14)
+        Divider().overlay(P.hairline)
+        footer.padding(.horizontal, 14).padding(.vertical, 9)
     }
 
     /// After the popover's window is key, so the draft can be edited and sent right away.
@@ -100,11 +112,13 @@ struct PopoverView: View {
 
     var draftEmpty: Bool { state.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
+    var canSend: Bool { !draftEmpty && draftIssue == nil && state.retrySourceID == nil }
+
     var draftIssue: String? { LocalVision.draftIssue(state.draft, provider: state.provider) }
 
     /// The only way a request leaves the draft: Return in the field or the 发送 button.
     func send() {
-        guard !draftEmpty, draftIssue == nil else { return }
+        guard canSend else { return }
         if let submit { submit(state.draft) } else { state.ask(state.draft) }
     }
 
@@ -130,7 +144,7 @@ struct PopoverView: View {
                 .onSubmit(send)
                 .accessibilityLabel("指令草稿")
             Button(state.effectiveMode == .dryRun ? "预演" : "执行", action: send).buttonStyle(PrimaryButton())
-                .disabled(draftEmpty || draftIssue != nil).opacity(draftEmpty || draftIssue != nil ? 0.45 : 1)
+                .disabled(!canSend).opacity(canSend ? 1 : 0.45)
         }
         .padding(.leading, 6)
         .padding(.trailing, 6)
@@ -269,24 +283,22 @@ struct PopoverView: View {
                     }
                 }
             } else {
-                SectionHeader(text: "最近")
+                HStack {
+                    SectionHeader(text: "最近")
+                    if !state.recent.isEmpty {
+                        Text(state.retryBusy ? "当前操作结束后可重试" : "重试仅预演")
+                            .font(T.caption).foregroundStyle(P.ink3).fixedSize()
+                    }
+                }
                 if state.recent.isEmpty { Text("还没有任务").font(T.callout).foregroundStyle(P.ink2) }
             }
-            ForEach(state.recent) { t in
-                HStack(spacing: 8) {
-                    StepGlyph(status: t.landed ? .done : .failed)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(t.title).font(T.body).foregroundStyle(P.ink).lineLimit(1).truncationMode(.middle)
-                        if let note = t.displayNotes.last {
-                            Text(note).font(T.caption).foregroundStyle(P.ink2).lineLimit(2)
-                        }
+            ForEach(state.recent) { task in
+                if let request = task.retry(for: state.provider) {
+                    RecentRetryRow(task: task, request: request, age: ago(task.started),
+                                   busy: state.retryBusy, retrying: state.retrySourceID == task.id) {
+                        request.select(in: state, editor: $editingRetry)
                     }
-                    Spacer()
-                    Text(formatDuration(t.duration)).font(T.mono.monospacedDigit()).foregroundStyle(P.ink3).fixedSize()
-                    Text(ago(t.started)).font(T.caption).foregroundStyle(P.ink3).fixedSize().frame(minWidth: 34, alignment: .trailing)
                 }
-                .frame(minHeight: 26)
-                .accessibilityElement(children: .combine)
             }
         }
     }
@@ -310,7 +322,8 @@ struct PopoverView: View {
 
     func ago(_ d: Date) -> String {
         let s = Date().timeIntervalSince(d)
-        if s < 3600 { return "\(max(1, Int(s / 60))) 分钟前" }
+        if s < 60 { return "刚刚" }
+        if s < 3600 { return "\(Int(s / 60)) 分钟前" }
         if s < 86400 { return "\(Int(s / 3600)) 小时前" }
         let f = DateFormatter()
         f.locale = Locale(identifier: "zh_CN")

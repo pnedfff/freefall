@@ -32,6 +32,10 @@ struct TaskRecord: Identifiable, Codable, Equatable {
     var duration: Double { (ended ?? Date()).timeIntervalSince(started) }
     var landed: Bool { state == "done" }
 
+    func retry(for provider: String) -> HistoryRetry? {
+        HistoryRetry(id: id, title: title, state: state, provider: provider)
+    }
+
     /// Explain the previous version's generic local rejection without rewriting history.
     var displayNotes: [String] {
         if state == "stopped", steps.isEmpty, notes == ["试试「查找 搜索」「点击 搜索」「向下滚动」或「输入 你好」。"],
@@ -71,6 +75,9 @@ final class AppState: ObservableObject {
     @Published var label: BuddyState = .idle
     @Published var tasks: [TaskRecord] = []
     @Published var draft = ""
+    @Published private(set) var retrySourceID: String?
+    @Published private(set) var lastRetry: (source: String, result: String)?
+    @Published private(set) var retryFailure: (id: String, message: String)?
     @Published var listening = false
     /// One line about voice input (permission, nothing heard, the time limit).
     @Published var voiceNote: String?
@@ -169,7 +176,27 @@ final class AppState: ObservableObject {
     }
 
     var current: TaskRecord? { tasks.first { $0.state == "active" } }
-    var recent: [TaskRecord] { Array(tasks.filter { $0.state != "active" }.prefix(3)) }
+    var recent: [TaskRecord] { Array(tasks.lazy.filter { $0.state == "done" || $0.state == "stopped" }.prefix(3)) }
+
+    var retryBusy: Bool {
+        retrySourceID != nil || live || listening || dictation.phase != .idle || demo == .running ||
+            status == .connecting || !pendingText.isEmpty || tasks.contains { $0.state == "active" || $0.state == "queued" }
+    }
+
+    /// Both history surfaces use a new preview session. Do not clear the user's draft.
+    @discardableResult
+    func retry(_ request: HistoryRetry, edited: String? = nil) -> Bool {
+        guard !retryBusy, let task = tasks.first(where: { $0.id == request.id }),
+              task.retry(for: provider) == request,
+              let text = request.previewText(edited: edited, currentProvider: provider) else { return false }
+        mode = .dryRun
+        retrySourceID = request.id
+        retryFailure = nil
+        lastRetry = nil
+        pendingText = [text]
+        connect()
+        return true
+    }
 
     // MARK: - Session
 
@@ -230,6 +257,7 @@ final class AppState: ObservableObject {
 
     /// Close the session, which also stops screen capture. The next request reconnects.
     func disconnect() {
+        retrySourceID = nil
         idleWork?.cancel()
         connectTicket += 1  // a brain start still under way opens nothing
         session?.close()
@@ -274,7 +302,13 @@ final class AppState: ObservableObject {
         brainOps.async { [self] in brain.stop() }
     }
 
+    private func noteRetryFailure(_ why: String) {
+        if let source = retrySourceID { retryFailure = (lastRetry?.result ?? source, why) }
+    }
+
     func failPending(_ why: String) {
+        noteRetryFailure(why)
+        retrySourceID = nil
         pendingText.removeAll()
         if demo == .running {
             demo = .failed(why)
@@ -315,8 +349,9 @@ final class AppState: ObservableObject {
         }
         cfg.mode = effectiveMode
         cfg.driveConsent = driveConsent
-        cfg.capture.includeOwnWindows = letModelSeeFreefall
-        overlay.setVisibleToCapture(letModelSeeFreefall)
+        // A history retry must not find its own row or capture the user's unsent draft.
+        cfg.capture.includeOwnWindows = retrySourceID == nil && letModelSeeFreefall
+        overlay.setVisibleToCapture(cfg.capture.includeOwnWindows)
         cfg.speakLive = true
         // 本机识屏: one request per session, and the screen is only captured once it is sent.
         cfg.singleRequest = LocalVision.isLocal(provider)
@@ -366,6 +401,7 @@ final class AppState: ObservableObject {
         }
         s.events.captureFailed = { [weak self, weak s] issue in
             guard let self, let s, self.session === s else { return }
+            self.noteRetryFailure(issue.message)
             self.resetSession(issue.message)
             guard issue != .practiceUnavailable else { return }
             self.screenAccess.report(issue)
@@ -383,7 +419,15 @@ final class AppState: ObservableObject {
             self?.label = BuddyState(label: l.label)
             self?.touchIdle()
         }
-        s.events.task = { [weak self] t in self?.taskUpdated(t) }
+        s.events.task = { [weak self, weak s] t in
+            guard let self, let s, self.session === s else { return }
+            self.taskUpdated(t)
+        }
+        s.events.error = { [weak self, weak s] event in
+            // The service can reject the request before creating a task record.
+            guard let self, let s, self.session === s, self.retrySourceID != nil, self.lastRetry == nil else { return }
+            self.refuse(event.message)
+        }
         s.events.commandDone = { [weak self] c, out in self?.commandDone(c, out) }
         s.events.clock = { [weak self] c in self?.clock(c) }
         s.events.log = { NSLog("Freefall: %@", $0) }
@@ -445,7 +489,7 @@ final class AppState: ObservableObject {
     }
 
     func stop() {
-        if LocalVision.isLocal(provider) {
+        if retrySourceID != nil || LocalVision.isLocal(provider) {
             resetSession("已停止。")
             return
         }
@@ -587,8 +631,10 @@ final class AppState: ObservableObject {
             tasks.insert(TaskRecord(id: id, title: t.title, state: t.state, started: Date(), mode: effectiveMode.rawValue, notes: t.notes ?? []), at: 0)
         }
         HistoryStore.save(tasks)
+        if let source = retrySourceID, lastRetry == nil { lastRetry = (source, id) }
         demoProgress(t)
-        if session?.config.singleRequest == true && (t.state == "done" || t.state == "stopped") {
+        let retryTask = retrySourceID != nil && lastRetry?.result == id
+        if (session?.config.singleRequest == true || retryTask) && (t.state == "done" || t.state == "stopped") {
             disconnect()
         } else {
             touchIdle()
