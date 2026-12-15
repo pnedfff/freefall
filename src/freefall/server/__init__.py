@@ -1,9 +1,11 @@
 """WebSocket sessions and an owner-only local control channel."""
 
 import asyncio
+import errno
 import json
 import os
 import struct
+from contextlib import AsyncExitStack
 from pathlib import Path
 
 from websockets.asyncio.server import serve as listen
@@ -92,8 +94,26 @@ class Hub:
             writer.close()
 
 
-async def serve(host, port, cfg):
+async def serve(host, port, cfg, *, app_local=False, on_ready=None):
+    """Only the app-owned Vision child can move to an OS-assigned port."""
+    if app_local and (host != "127.0.0.1" or cfg.provider != "vision:zh" or cfg.decider != "local"):
+        raise ValueError("app-local requires loopback Vision with the local decider")
     hub = Hub(cfg)
-    async with listen(hub.websocket, host, port, max_size=8 << 20, origins=[None]):
-        async with await asyncio.start_unix_server(hub.control, socket_path(port)):
+    async with AsyncExitStack() as stack:
+        async def bind(number):
+            return await stack.enter_async_context(
+                listen(hub.websocket, host, number, max_size=8 << 20, origins=[None])
+            )
+
+        try:
+            listener = await bind(port)
+        except OSError as exc:
+            if not app_local or exc.errno != errno.EADDRINUSE:
+                raise
+            # Never probe, talk to or take ownership of the existing listener.
+            listener = await bind(0)
+        actual = listener.sockets[0].getsockname()[1]
+        async with await asyncio.start_unix_server(hub.control, socket_path(actual)):
+            if on_ready is not None:
+                on_ready(actual)
             await asyncio.Future()

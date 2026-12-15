@@ -128,7 +128,7 @@ struct PopoverView: View {
     /// Under the field: what voice input just said, a talk-key warning, or how to use it.
     var voiceHint: some View {
         HStack(alignment: .top, spacing: 6) {
-            Keycap(text: TalkKey.label, lit: state.listening).fixedSize()
+            if let key = state.talkKey { Keycap(text: key.label, lit: state.listening).fixedSize() }
             Text(state.voiceNote ?? (state.listening ? "正在听，松开（或再点麦克风）结束，最长 \(Int(Dictation.maxSeconds)) 秒。"
                 : state.hotkeyNote ?? "按住说话，松开修改，回车提交。"))
                 .font(T.callout).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)

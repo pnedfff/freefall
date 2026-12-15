@@ -15,7 +15,14 @@ public final class BrainProcess {
 
     public private(set) var process: Process?
     public private(set) var spec: String?
-    private var startedPort: Int?
+    private var requestedPort: Int?
+    /// Reported by our own child, distinct from the user's preferred port.
+    public private(set) var boundPort: Int?
+
+    public var visionURL: URL? {
+        guard running, spec == LocalVision.brainSpec, let boundPort else { return nil }
+        return URL(string: "ws://127.0.0.1:\(boundPort)/v1/session")
+    }
     public var startTimeout: TimeInterval = 25
     /// Overrides for tests; the app uses the defaults.
     public var install: BrainLaunch.Install? = BrainProcess.readInstall()
@@ -75,7 +82,13 @@ public final class BrainProcess {
             return
         }
         queue.async { [self] in
-            if running, spec != providerSpec || startedPort != ep.port { stopNow() }
+            if running, spec != providerSpec || requestedPort != ep.port { stopNow() }
+            if providerSpec == LocalVision.brainSpec {
+                let outcome: Outcome = visionURL != nil ? .started :
+                    start(host: "127.0.0.1", port: ep.port, providerSpec: providerSpec, keys: [:])
+                DispatchQueue.main.async { done(outcome) }
+                return
+            }
             if Self.listening(host: ep.host, port: ep.port) {
                 let mine = running
                 DispatchQueue.main.async { done(mine ? .started : .alreadyRunning) }
@@ -98,7 +111,8 @@ public final class BrainProcess {
         }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: cmd.executable)
-        p.arguments = cmd.arguments
+        let ready = providerSpec == LocalVision.brainSpec ? Pipe() : nil
+        p.arguments = cmd.arguments + (ready == nil ? [] : ["--app-local"])
         var env = ProcessInfo.processInfo.environment
         if providerSpec == "vision:zh" {
             // A GUI launched from a terminal must not inherit API routing or keys.
@@ -114,6 +128,7 @@ public final class BrainProcess {
             p.standardOutput = h
             p.standardError = h
         }
+        if let ready { p.standardOutput = ready }
         do {
             try p.run()
         } catch {
@@ -121,18 +136,47 @@ public final class BrainProcess {
         }
         process = p
         spec = providerSpec
-        startedPort = port
+        requestedPort = port
+        boundPort = nil
         let deadline = Date().addingTimeInterval(startTimeout)
-        while Date() < deadline {
-            if Self.listening(host: host, port: port) { return .started }
-            if !p.isRunning { break }
-            Thread.sleep(forTimeInterval: 0.2)
+        if let ready {
+            if let actual = Self.readPort(ready.fileHandleForReading, until: deadline), p.isRunning {
+                boundPort = actual
+                return .started
+            }
+        } else {
+            while Date() < deadline && p.isRunning {
+                if Self.listening(host: host, port: port) {
+                    boundPort = port
+                    return .started
+                }
+                Thread.sleep(forTimeInterval: 0.2)
+            }
         }
         let tail = logTail()
-        if p.isRunning { p.terminate() }
-        process = nil
-        spec = nil
+        stopNow()
         return .failed(BrainLaunch.explain(logTail: tail, port: port))
+    }
+
+    /// Wait only for the child's readiness line. A listening TCP port alone is not proof.
+    static func readPort(_ handle: FileHandle, until deadline: Date) -> Int? {
+        var fd = pollfd(fd: handle.fileDescriptor, events: Int16(POLLIN), revents: 0)
+        var data = Data()
+        while data.count < 64 && Date() < deadline {
+            let n = poll(&fd, 1, 100)
+            if n < 0 && errno != EINTR { return nil }
+            guard n > 0 else { continue }
+            let chunk = handle.availableData
+            guard !chunk.isEmpty else { return nil }
+            data.append(chunk)
+            if let end = data.firstIndex(of: 10) {
+                let line = String(decoding: data[..<end], as: UTF8.self)
+                let prefix = "FREEFALL_READY "
+                guard line.hasPrefix(prefix), let port = UInt16(line.dropFirst(prefix.count)), port != 0 else { return nil }
+                return Int(port)
+            }
+        }
+        return nil
     }
 
     func logTail(bytes: Int = 4000) -> String {
@@ -150,6 +194,8 @@ public final class BrainProcess {
         }
         process = nil
         spec = nil
+        requestedPort = nil
+        boundPort = nil
     }
 
     /// Stop the brain we started (no-op for a brain someone else runs).

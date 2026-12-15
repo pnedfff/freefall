@@ -48,11 +48,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             self?.statusItem?.button?.setAccessibilityLabel(s == .idle ? "Freefall" : "Freefall，\(s.word)")
         }
 
-        let key = Hotkey(keyCode: UInt32(TalkKey.keyCode), modifiers: UInt32(TalkKey.modifiers),
-                         down: { [weak self] in self?.state.startListening() },
-                         up: { [weak self] in self?.state.stopListening() })
-        hotkey = key
-        state.hotkeyNote = TalkKey.conflict(registered: key.registered, system: Hotkey.systemShortcuts())
+        state.talkKey = TalkKey.choose(system: Hotkey.systemShortcuts()) { binding in
+            let key = Hotkey(keyCode: UInt32(TalkKey.keyCode), modifiers: UInt32(binding.modifiers),
+                             down: { [weak self] in self?.state.startListening() },
+                             up: { [weak self] in self?.state.stopListening() })
+            guard key.registered else { return false }
+            hotkey = key
+            return true
+        }
         state.presentDraft = { [weak self] in self?.presentDraft() }
         // Nothing connects or captures the screen until the user asks for something.
         if !state.onboarded { show("onboarding") }
@@ -227,12 +230,13 @@ final class Hotkey {
         var types = [EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)),
                      EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyReleased))]
         let me = Unmanaged.passUnretained(self).toOpaque()
-        InstallEventHandler(GetApplicationEventTarget(), { _, event, data in
+        let installed = InstallEventHandler(GetApplicationEventTarget(), { _, event, data in
             guard let data, let event else { return noErr }
             let hk = Unmanaged<Hotkey>.fromOpaque(data).takeUnretainedValue()
             if GetEventKind(event) == UInt32(kEventHotKeyPressed) { hk.down() } else { hk.up() }
             return noErr
         }, 2, &types, me, &handler)
+        guard installed == noErr else { return }
         let status = RegisterEventHotKey(keyCode, modifiers, EventHotKeyID(signature: OSType(0x4646_4C4C), id: 1), GetApplicationEventTarget(), 0, &ref)
         registered = status == noErr && ref != nil
     }

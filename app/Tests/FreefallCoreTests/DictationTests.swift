@@ -249,6 +249,19 @@ import Testing
         #expect(TalkKey.modifiers == 0x1800)
     }
 
+    @Test func talkKeySkipsOccupiedBindingsAndHandlesRegistrationFailures() {
+        let occupied = TalkKey.SystemShortcut(keyCode: 49, modifiers: 0x1800 | 0x10000, enabled: true)
+        let second = TalkKey.SystemShortcut(keyCode: 49, modifiers: 0x1200, enabled: true)
+        var attempts: [String] = []
+        let chosen = TalkKey.choose(system: [occupied]) { attempts.append($0.label); return true }
+        #expect(chosen == .alternate)
+        #expect(attempts == ["⌃⇧Space"])
+        #expect(TalkKey.choose(system: []) { $0 == .alternate } == .alternate)
+        #expect(TalkKey.choose(system: []) { _ in false } == nil)
+        #expect(TalkKey.choose(system: [occupied, second]) { _ in true } == nil)
+        #expect(TalkKey.choose(system: [second]) { _ in true } == .preferred)
+    }
+
     @Test func talkKeyConflictsAreReportedAndTheMicrophoneStays() {
         typealias S = TalkKey.SystemShortcut
         #expect(TalkKey.conflict(registered: true, system: []) == nil)

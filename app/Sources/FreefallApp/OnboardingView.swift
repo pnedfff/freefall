@@ -77,7 +77,7 @@ struct OnboardingView: View {
     var copy: Copy {
         switch page {
         case .microphone:
-            return Copy(title: "用普通话说指令", body: "按住 \(TalkKey.label) 说话。语音只在这台 Mac 上转成文字草稿，由你确认后才执行。不授权也可以直接打字。",
+            return Copy(title: "用普通话说指令", body: "点麦克风说话，语音只在这台 Mac 上转成文字草稿。核对后再提交，也可以直接打字。",
                         pane: "", waiting: "需要麦克风和语音识别两项权限；只在你点“授权语音”或第一次按住说话时询问。")
         case .screen:
             return Copy(title: "允许查看屏幕", body: "执行指令时要录屏来识别屏幕内容，预演也一样。本机识屏只在这台 Mac 上处理；云模型可能把画面发给所选服务。",
@@ -92,7 +92,8 @@ struct OnboardingView: View {
             return Copy(title: "预演一次", body: "让主屏幕上只出现一个“搜索”按钮，再试“\(LocalVision.tryPhrase)”。预演会识别画面并标出目标，不点击。",
                         pane: "", waiting: "")
         case .sayHi:
-            return Copy(title: "按住说话", body: "按住这三个键说“\(LocalVision.tryPhrase)”，松开后文字出现在菜单栏弹窗里，可修改；核对后按回车提交。", pane: "", waiting: "")
+            let action = state.talkKey == nil ? "点击菜单栏弹窗里的麦克风" : "按住下方快捷键"
+            return Copy(title: "试试语音指令", body: "\(action)说“\(LocalVision.tryPhrase)”，核对草稿后按回车提交。", pane: "", waiting: "")
         }
     }
 
@@ -106,14 +107,16 @@ struct OnboardingView: View {
         } else if page == .tryIt {
             tryIt
         } else if page == .sayHi {
-            HStack(spacing: 8) {
-                keycap("control", "⌃", lit: state.listening)
-                Text("+").font(T.body).foregroundStyle(P.ink3)
-                keycap("option", "⌥", lit: state.listening)
-                Text("+").font(T.body).foregroundStyle(P.ink3)
-                keycap(nil, "space", lit: state.listening, wide: true)
+            if let binding = state.talkKey {
+                HStack(spacing: 8) {
+                    keycap("control", "⌃", lit: state.listening)
+                    Text("+").font(T.body).foregroundStyle(P.ink3)
+                    keycap(binding == .alternate ? "shift" : "option", binding == .alternate ? "⇧" : "⌥", lit: state.listening)
+                    Text("+").font(T.body).foregroundStyle(P.ink3)
+                    keycap(nil, "space", lit: state.listening, wide: true)
+                }
+                .padding(.bottom, 12)
             }
-            .padding(.bottom, 12)
             if let note = state.hotkeyNote {
                 Text(note).font(T.callout).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true).padding(.bottom, 10)
             }

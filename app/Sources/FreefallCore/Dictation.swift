@@ -177,6 +177,25 @@ public enum TalkKey {
     public static let modifiers = 0x1000 | 0x0800  // Carbon controlKey | optionKey
     static let modifierMask = 0x0100 | 0x0200 | 0x0800 | 0x1000  // cmd, shift, option, control
 
+    public struct Binding: Equatable, Sendable {
+        public let label: String
+        public let modifiers: Int
+        public static let preferred = Binding(label: TalkKey.label, modifiers: TalkKey.modifiers)
+        public static let alternate = Binding(label: "⌃⇧Space", modifiers: 0x1000 | 0x0200)
+    }
+
+    /// Skip enabled system shortcuts before trying Carbon. Other apps may
+    /// still own one of the remaining keys, so registration must also succeed.
+    public static func choose(system: [SystemShortcut], register: (Binding) -> Bool) -> Binding? {
+        for option in [Binding.preferred, .alternate] {
+            if system.contains(where: { $0.enabled && $0.keyCode == keyCode && $0.modifiers & modifierMask == option.modifiers }) {
+                continue
+            }
+            if register(option) { return option }
+        }
+        return nil
+    }
+
     /// One of the system's own shortcuts (Carbon CopySymbolicHotKeys).
     public struct SystemShortcut: Equatable, Sendable {
         public var keyCode: Int
@@ -197,6 +216,6 @@ public enum TalkKey {
         }
         let taken = system.contains { $0.enabled && $0.keyCode == keyCode && $0.modifiers & modifierMask == modifiers }
         guard taken else { return nil }
-        return "\(label) 也是一个已启用的系统快捷键（常见为“选择输入法菜单中的下一个输入法”），两者可能冲突。可在 系统设置 > 键盘 > 键盘快捷键 中关闭它，或点麦克风说话。"
+        return "\(label) 已由系统使用。请使用弹窗显示的备用快捷键，或点麦克风说话。"
     }
 }

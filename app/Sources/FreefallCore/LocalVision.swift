@@ -103,7 +103,7 @@ public enum LocalVision {
     /// Something answers at the port. Why the local provider must not use it, or nil when it may.
     public static func refusal(provider: String, startedByApp: Bool, port: Int) -> String? {
         guard isLocal(provider), !startedByApp else { return nil }
-        return "端口 \(port) 已被其他程序占用，本机识屏不会连接它。请退出占用该端口的程序（可能是上次没有退出的 Freefall 服务）后重试。"
+        return "端口 \(port) 不是本机识屏自己启动的服务，已拒绝连接。请重新预演。"
     }
 
     /// The session is open and reported its provider. Same question once more.

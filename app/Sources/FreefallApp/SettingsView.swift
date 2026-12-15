@@ -117,12 +117,18 @@ struct SettingsView: View {
                 }
             }
             note(modelNote)
-            LabeledContent("服务地址") {
+            if LocalVision.isLocal(state.provider), let port = state.brain.visionURL?.port {
+                LabeledContent("本机识屏") { Text("正在使用端口 \(port)").foregroundStyle(P.ink2) }
+            }
+            LabeledContent(LocalVision.isLocal(state.provider) ? "首选地址" : "服务地址") {
                 HStack(spacing: 8) {
                     statusDot
                     TextField("", text: $state.brainURL).font(T.mono).textFieldStyle(.roundedBorder).frame(width: 230)
                     if case .unreachable = state.status { Button("重置连接") { state.resetSession() } }
                 }
+            }
+            if LocalVision.isLocal(state.provider) {
+                note("首选端口被占用时自动使用空闲端口，不会连接占用它的程序。")
             }
             if let why = state.brainNote { note(why).textSelection(.enabled) }
             if !LocalVision.isLocal(state.provider) {
@@ -233,11 +239,11 @@ struct SettingsView: View {
     var shortcuts: some View {
         Form {
             Section(header: FormHeader("按键")) {
-                LabeledContent("按住说话") { Keycap(text: TalkKey.label) }
+                if let key = state.talkKey { LabeledContent("按住说话") { Keycap(text: key.label) } }
                 LabeledContent("提交草稿") { Keycap(text: "Return") }
                 LabeledContent("全部停止") { Keycap(text: "Esc Esc") }
                 LabeledContent("取消待确认的操作") { Keycap(text: "Esc") }
-                note(state.hotkeyNote ?? "按住 \(TalkKey.label) 说话，松开后文字出现在菜单栏弹窗的草稿里；核对后按回车提交。也可以点弹窗里的麦克风。")
+                note(state.hotkeyNote ?? "按住 \(state.talkLabel) 说话，松开后文字出现在菜单栏弹窗的草稿里；核对后按回车提交。也可以点弹窗里的麦克风。")
             }
         }
     }
@@ -248,7 +254,7 @@ struct SettingsView: View {
                 LabeledContent("识别") { Text("普通话（zh-CN），仅设备端").foregroundStyle(P.ink2) }
                 LabeledContent("麦克风") { Text("系统默认").foregroundStyle(P.ink2) }
                 LabeledContent("单次最长") { Text("\(Int(Dictation.maxSeconds)) 秒").foregroundStyle(P.ink2) }
-                note("只有按住 \(TalkKey.label) 或点麦克风时才打开麦克风。语音在这台 Mac 上转成文字、填进草稿，由你修改并确认后才发送。")
+                note("按住快捷键或点麦克风开始听写。语音在这台 Mac 上转成文字、填进草稿，由你修改并确认后才发送。")
                 note("没有授权，或这台 Mac 不支持设备端普通话识别时，语音不可用，可直接打字。权限只在你按住说话、点麦克风或在引导里点“授权语音”时询问。")
             }
             Section(header: FormHeader("实时模式")) {

@@ -66,7 +66,12 @@ final class AppState: ObservableObject {
     /// One line about voice input (permission, nothing heard, the time limit).
     @Published var voiceNote: String?
     /// Set when the talk key may not work; the microphone button still does.
-    @Published var hotkeyNote: String?
+    @Published var talkKey: TalkKey.Binding? = .preferred
+    var talkLabel: String { talkKey?.label ?? "麦克风" }
+    var hotkeyNote: String? {
+        if talkKey == nil { return "快捷键已占用，请点麦克风说话，或直接打字。" }
+        return talkKey == .preferred ? nil : "已避开快捷键冲突。按住说话，松开修改。"
+    }
     /// Bumped when the draft should take the keyboard focus.
     @Published var draftFocus = 0
     @Published var live = false
@@ -289,7 +294,15 @@ final class AppState: ObservableObject {
     func openSession() {
         session?.close()
         var cfg = SessionConfig()
-        if let u = URL(string: brainURL) { cfg.brainURL = u }
+        if LocalVision.isLocal(provider) {
+            guard let url = brain.visionURL else {
+                refuse("没有收到本机识屏服务的启动确认，请重试。")
+                return
+            }
+            cfg.brainURL = url
+        } else if let u = URL(string: brainURL) {
+            cfg.brainURL = u
+        }
         cfg.mode = effectiveMode
         cfg.driveConsent = driveConsent
         cfg.capture.includeOwnWindows = letModelSeeFreefall
@@ -422,7 +435,7 @@ final class AppState: ObservableObject {
         if on == live { return }
         if !on { endLive(notify: true); return }
         guard LocalVision.allowsLive(provider: provider) else {
-            voiceNote = "本机识屏没有实时模式。请按住 \(TalkKey.label) 说话，或直接打字。"
+            voiceNote = "本机识屏没有实时模式。请点麦克风说话，或直接打字。"
             return
         }
         cancelListening()

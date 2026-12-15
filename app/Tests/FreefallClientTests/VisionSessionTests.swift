@@ -13,7 +13,21 @@ import Testing
         brain.install = .init(python: BrainProcessTests.venvPython)
         brain.logURL = BrainProcessTests().scratchLog("vision")
         defer { brain.stop() }
-        try #require(brain.start(host: "127.0.0.1", port: port, providerSpec: "vision:zh", keys: [:]) == .started)
+        let preferred = "ws://127.0.0.1:\(port)/v1/session"
+        func ensure() async -> BrainProcess.Outcome {
+            await withCheckedContinuation { continuation in
+                brain.ensure(brainURL: preferred, providerSpec: "vision:zh", keys: [:]) {
+                    continuation.resume(returning: $0)
+                }
+            }
+        }
+        let outcome = await ensure()
+        try #require(outcome == .started, "\(outcome): \(brain.logTail())")
+        let endpoint = try #require(brain.visionURL)
+        #expect(endpoint.port == port)
+        let pid = brain.process?.processIdentifier
+        let reused = await ensure()
+        #expect(reused == .started && brain.visionURL == endpoint && brain.process?.processIdentifier == pid)
         let bitmap = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 800, pixelsHigh: 460,
                                                    bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
                                                    isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
@@ -27,7 +41,7 @@ import Testing
         NSGraphicsContext.restoreGraphicsState()
         let jpeg = try #require(bitmap.representation(using: .jpeg, properties: [:]))
         var cfg = SessionConfig()
-        cfg.brainURL = URL(string: "ws://127.0.0.1:\(port)/v1/session")!
+        cfg.brainURL = endpoint
         cfg.captureEnabled = false
         cfg.singleRequest = true
         let session = ClientSession(config: cfg)

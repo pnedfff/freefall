@@ -602,6 +602,7 @@ def build_parser() -> argparse.ArgumentParser:
     serve = sub.add_parser("serve", help="listen for v1 app sessions")
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8765)
+    serve.add_argument("--app-local", action="store_true", help=argparse.SUPPRESS)
     for key in ("provider", "decider", "stt", "config"):
         serve.add_argument("--" + key)
     serve.add_argument("--runs-dir", help="write a JSONL timing log per app session here (local only)")
@@ -644,10 +645,17 @@ def cmd_serve(args):
         except PointerError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
-    print(f"brain listening on ws://{args.host}:{args.port}/v1/session "
-          f"(provider={cfg.provider} decider={cfg.decider})", flush=True)
+
+    def ready(port):
+        if args.app_local:
+            # stdout is a private pipe to the parent. Never use a port from a shared log.
+            print(f"FREEFALL_READY {port}", flush=True)
+        print(f"brain listening on ws://{args.host}:{port}/v1/session "
+              f"(provider={cfg.provider} decider={cfg.decider})",
+              file=sys.stderr if args.app_local else sys.stdout, flush=True)
+
     try:
-        asyncio.run(serve(args.host, args.port, cfg))
+        asyncio.run(serve(args.host, args.port, cfg, app_local=args.app_local, on_ready=ready))
     except OSError as exc:
         if exc.errno == 48:  # EADDRINUSE on macOS
             print(f"error: port {args.port} is already in use. Another brain may be running "
