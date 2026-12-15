@@ -128,3 +128,23 @@ import Testing
         #expect(LocalVision.hint(provider: "Demo").contains("预演"))
     }
 }
+
+@Suite struct LocalDraftTests {
+    func issue(_ text: String) -> String? { LocalVision.draftIssue(text, provider: LocalVision.providerName) }
+
+    @Test func unsupportedTasksStayInTheDraft() {
+        for request in ["帮我读一下文件，填好这张表", "打开聊天再看文档", "查找 报表，然后点击下载",
+                        "点击 搜索\n输入 你好", "请查找", "输入", "查找" + String(repeating: "甲", count: 49), "输入 " + String(repeating: "甲", count: 254)] {
+            #expect(issue(request) != nil)
+            #expect(LocalVision.draftIssue(request, provider: "Local") == nil)
+            #expect(LocalVision.draftIssue(request, provider: "OpenAI") == nil)
+        }
+    }
+
+    @Test func supportedVerbsAndLiteralInputArePreserved() {
+        for request in LocalVision.examples + ["请点击搜索。", "请 定位 设置", "点按「主页」", "找到报表！",
+                                               "上滑", "下滑", "向上滚动", "查找「你好，然后点击下一页」", "输入 你好，然后点击下一页。", "输入，"] {
+            #expect(issue(request) == nil)
+        }
+    }
+}

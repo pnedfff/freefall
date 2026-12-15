@@ -63,3 +63,10 @@ def test_real_vision_chinese_and_flipped_y():
     cmd = parse_line(action)
     assert cmd.verb == "click" and 315 < cmd.args["x"] < 365 and 136 < cmd.args["y"] < 178
     assert parse_line(done).verb == "done"
+
+
+def test_differentiate_unsupported_task_and_text_not_found():
+    with pytest.raises(NoAction, match="本机识屏一次只支持"):
+        plan("请读完这份文件再填表", FRAME, lambda _: pytest.fail("unsupported request must not use OCR"))
+    with pytest.raises(NoAction, match="目标文字"):
+        plan("查找 搜索", FRAME, lambda _: [])

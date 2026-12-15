@@ -38,6 +38,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         popover.delegate = self
         popover.contentViewController = NSHostingController(rootView: PopoverView(
             state: state, openSettings: { [weak self] in self?.show("settings") }, openHistory: { [weak self] in self?.show("history") },
+            openPractice: { [weak self] in self?.show("practice") },
             submit: { [weak self] in self?.submit($0) }))
 
         state.overlay.model.visible = state.showBuddy
@@ -133,6 +134,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     func show(_ name: String) {
+        if name == "practice", windows[name]?.isVisible != true {
+            guard state.onboarded, LocalVision.isLocal(state.provider), state.session == nil, state.status != .connecting else { return }
+            state.demo = .idle
+            windows[name] = nil
+        }
         returnTo = nil  // a Freefall window takes the focus next
         popover.performClose(nil)
         if let w = windows[name] {
@@ -161,6 +167,9 @@ enum AppWindows {
             let resume = state.defaults.bool(forKey: "resumeScreenSetup")
             view = AnyView(OnboardingView(state: state, page: resume ? .screen : .microphone, finish: onboardingDone))
             style.insert(.fullSizeContentView)
+        case "practice":
+            view = AnyView(OnboardingView(state: state, page: .tryIt, practiceOnly: true, finish: onboardingDone))
+            style.insert(.fullSizeContentView)
         case "settings":
             view = AnyView(SettingsView(state: state))
             title = "设置"
@@ -176,7 +185,8 @@ enum AppWindows {
         let w = NSWindow(contentViewController: host)
         w.styleMask = style
         w.title = title
-        if name == "onboarding" {
+        if name == "onboarding" || name == "practice" {
+            w.identifier = OnboardingView.windowID
             w.titlebarAppearsTransparent = true
             w.titleVisibility = .hidden
         }

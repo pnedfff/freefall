@@ -51,11 +51,13 @@ struct HistoryView: View {
         HStack(spacing: 8) {
             StepGlyph(status: t.state == "active" ? .active : t.landed ? .done : .failed)
             VStack(alignment: .leading, spacing: 1) {
-                Text(t.title).font(T.body).lineLimit(1)
-                Text(t.started.formatted(date: .omitted, time: .shortened)).font(T.caption).foregroundStyle(P.ink3)
+                Text(t.title).font(T.body).foregroundStyle(selection == t.id ? Color.white : P.ink).lineLimit(1)
+                Text(t.started.formatted(date: .omitted, time: .shortened)).font(T.caption)
+                    .foregroundStyle(selection == t.id ? Color.white.opacity(0.85) : P.ink3)
             }
             Spacer()
-            Text(formatDuration(t.duration)).font(T.mono.monospacedDigit()).foregroundStyle(P.ink3)
+            Text(formatDuration(t.duration)).font(T.mono.monospacedDigit())
+                .foregroundStyle(selection == t.id ? Color.white.opacity(0.85) : P.ink3)
         }
         .frame(height: 34)
         .accessibilityElement(children: .combine)
@@ -64,18 +66,23 @@ struct HistoryView: View {
     func detail(_ t: TaskRecord) -> some View {
         let scale = max(1, t.steps.map(\.totalMs).max() ?? 1)
         let waited = t.steps.compactMap(\.waitedMs).reduce(0, +)
+        let replayIssue = LocalVision.draftIssue(t.title, provider: state.provider)
         return ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(t.title).font(T.title).foregroundStyle(P.ink)
                     Text(meta(t, waited: waited)).font(T.caption).foregroundStyle(P.ink2)
                 }
-                if !t.notes.isEmpty {
-                    Text(t.notes.joined(separator: " ")).font(T.body).foregroundStyle(P.ink2)
+                if let replayIssue {
+                    Label(replayIssue, systemImage: "info.circle")
+                        .font(T.body).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)
+                }
+                if !t.displayNotes.isEmpty && (t.displayNotes.count != 1 || t.displayNotes.first != replayIssue) {
+                    Text(t.displayNotes.joined(separator: " ")).font(T.body).foregroundStyle(P.ink2)
                         .padding(12).frame(maxWidth: .infinity, alignment: .leading)
                         .background(RoundedRectangle(cornerRadius: Theme.Radius.card).fill(P.surfaceSunken))
                 }
-                legend
+                if !t.steps.isEmpty { legend }
                 VStack(spacing: 0) {
                     ForEach(Array(t.steps.enumerated()), id: \.1.id) { i, s in
                         actionRow(i + 1, s, scale: scale)
@@ -83,14 +90,17 @@ struct HistoryView: View {
                     }
                 }
                 HStack(spacing: 8) {
-                    Button("用预演重放") {
-                        state.mode = .dryRun
-                        state.ask(t.title)
-                    }.buttonStyle(SecondaryButton())
+                    if replayIssue == nil {
+                        Button("用预演重放") {
+                            state.mode = .dryRun
+                            state.ask(t.title)
+                        }.buttonStyle(SecondaryButton())
+                    }
                     Button("复制日志") {
                         let log = t.steps.map { "\($0.line)\t\(String(format: "%.2f s", $0.totalMs / 1000))" }.joined(separator: "\n")
+                        let detail = log.isEmpty ? (t.displayNotes.last ?? replayIssue ?? "没有执行步骤") : log
                         NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(log, forType: .string)
+                        NSPasteboard.general.setString(detail, forType: .string)
                     }.buttonStyle(SecondaryButton())
                 }
             }

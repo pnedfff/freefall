@@ -115,3 +115,18 @@ import Testing
         #expect(issues == [.permission])
     }
 }
+
+@Suite struct PracticeWindowTests {
+    @Test func onlyTheRequestedVisibleWindowInThisProcessIsAccepted() {
+        let mine = ProcessInfo.processInfo.processIdentifier
+        #expect(ScreenCapturer.isPracticeWindow(id: 71, pid: mine, onScreen: true, layer: 0, requested: 71))
+        #expect(!ScreenCapturer.isPracticeWindow(id: 1, pid: mine, onScreen: true, layer: 0, requested: 71))
+        #expect(!ScreenCapturer.isPracticeWindow(id: 0, pid: mine, onScreen: true, layer: 0, requested: 0))
+        #expect(!ScreenCapturer.isPracticeWindow(id: 71, pid: nil, onScreen: true, layer: 0, requested: 71))
+        #expect(!ScreenCapturer.isPracticeWindow(id: 71, pid: mine + 1, onScreen: true, layer: 0, requested: 71))
+        #expect(!ScreenCapturer.isPracticeWindow(id: 71, pid: mine, onScreen: false, layer: 0, requested: 71))
+        #expect(!ScreenCapturer.isPracticeWindow(id: 71, pid: mine, onScreen: true, layer: 3, requested: 71))
+        #expect(CaptureOptions().practiceWindowID == nil)
+        #expect(ScreenIssue(ScreenIssue.practiceUnavailable) == .practiceUnavailable)
+    }
+}

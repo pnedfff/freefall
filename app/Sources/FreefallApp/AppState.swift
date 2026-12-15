@@ -31,6 +31,15 @@ struct TaskRecord: Identifiable, Codable, Equatable {
     var steps: [Step] = []
     var duration: Double { (ended ?? Date()).timeIntervalSince(started) }
     var landed: Bool { state == "done" }
+
+    /// Explain the previous version's generic local rejection without rewriting history.
+    var displayNotes: [String] {
+        if state == "stopped", steps.isEmpty, notes == ["试试「查找 搜索」「点击 搜索」「向下滚动」或「输入 你好」。"],
+           let issue = LocalVision.draftIssue(title, provider: LocalVision.providerName) {
+            return [issue]
+        }
+        return notes
+    }
 }
 
 enum ConnectionStatus: Equatable { case off, connecting, connected, unreachable(String), captureFailed }
@@ -314,6 +323,15 @@ final class AppState: ObservableObject {
         if cfg.singleRequest {
             cfg.staleMs = 0
             cfg.capture.maxEdge = 1920
+            if demo == .running {
+                guard cfg.mode == .dryRun,
+                      let window = NSApp.windows.first(where: { $0.identifier == OnboardingView.windowID && $0.isVisible }),
+                      let id = CGWindowID(exactly: window.windowNumber), id != 0 else {
+                    refuse(ScreenIssue.practiceUnavailable.message)
+                    return
+                }
+                cfg.capture.practiceWindowID = id
+            }
         }
         sessionTag = String(UUID().uuidString.prefix(8))
         let s = ClientSession(config: cfg, overlay: overlay)
@@ -349,6 +367,7 @@ final class AppState: ObservableObject {
         s.events.captureFailed = { [weak self, weak s] issue in
             guard let self, let s, self.session === s else { return }
             self.resetSession(issue.message)
+            guard issue != .practiceUnavailable else { return }
             self.screenAccess.report(issue)
             self.status = .captureFailed
             self.brainNote = issue.message
@@ -375,7 +394,7 @@ final class AppState: ObservableObject {
 
     func ask(_ text: String) {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !t.isEmpty else { return }
+        guard !t.isEmpty, LocalVision.draftIssue(t, provider: provider) == nil else { return }
         cancelListening()
         if LocalVision.isLocal(provider) {
             // One request per session: a new one replaces whatever was running or still waiting.
@@ -399,8 +418,7 @@ final class AppState: ObservableObject {
     var demoSaid = ""
     var demoTaskID: String?
 
-    /// A safe first run: a dry-run session (nothing is posted to any app) with
-    /// the picked model, or the scripted Demo model when no key is set.
+    /// Always dry-run. With 本机识屏 only the practice window is visible to the reader.
     func runDemo() {
         if let missing = missingKey {
             demo = .failed(missing + "也可以返回上一步改用本机识屏或演示模型。")

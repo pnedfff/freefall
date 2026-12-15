@@ -73,7 +73,7 @@ def plan(task: str, frame: Frame, read=recognize) -> tuple[str, str]:
         return f"scroll {frame.width // 2} {frame.height // 2} 0 {dy}", text
     match = re.fullmatch(r"(查找|找到|定位|点击|点按)\s*(.+)", text)
     if not match:
-        raise NoAction("试试「查找 搜索」「点击 搜索」「向下滚动」或「输入 你好」。")
+        raise NoAction("本机识屏一次只支持一条查找、点击、滚动或输入口令。请打开目标窗口，再试「查找 可见文字」。")
     verb, target = match.groups()
     target = target.strip(" “”。「」\"")
     key = normalized(target)
@@ -87,7 +87,7 @@ def plan(task: str, frame: Frame, read=recognize) -> tuple[str, str]:
     if not click and not matches:
         matches = [item for item in labels if key in normalized(item.text)]
     if not matches:
-        raise NoAction("没有找到该文字。请让目标完整可见，再试一次。")
+        raise NoAction("没有找到目标文字。请让文字完整显示在主屏幕上。默认不识别 Freefall 自己的窗口。")
     if len(matches) != 1:
         raise NoAction("屏幕上有多个匹配项，请只保留一个目标。")
     item = matches[0]

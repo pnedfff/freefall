@@ -6,9 +6,10 @@ import ScreenCaptureKit
 
 /// Do not turn an empty display list or a system failure into a request for more access.
 public enum ScreenIssue: Error, Equatable {
-    case permission, noDisplay, timeout, system(Int)
+    case permission, noDisplay, practiceUnavailable, timeout, system(Int)
 
     init(_ error: Error) {
+        if let issue = error as? ScreenIssue { self = issue; return }
         let e = error as NSError
         if e.domain == SCStreamError.errorDomain {
             switch SCStreamError.Code(rawValue: e.code) {
@@ -25,6 +26,7 @@ public enum ScreenIssue: Error, Equatable {
         case .permission:
             return "请在系统设置中允许 Freefall 录屏。开关已开？请退出再重新打开 Freefall。仍无效时，从录屏列表移除旧条目，再添加“应用程序”里的 Freefall。"
         case .noDisplay: return "没有可共享的屏幕。请确认显示器已连接、屏幕已解锁，再重新检测。"
+        case .practiceUnavailable: return "请让练习窗口完整显示在一块屏幕上，再试一次。"
         case .timeout: return "检测超时。请先处理系统弹窗，再点“重新检测”。"
         case .system(let code): return "系统无法读取屏幕（错误 \(code)）。请重新检测；仍失败时请退出并重新打开 Freefall。"
         }

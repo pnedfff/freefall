@@ -17,6 +17,42 @@ public enum LocalVision {
 
     public static func isLocal(_ provider: String) -> Bool { provider == providerName }
 
+    /// Reject unsupported drafts before the app hides the popover or starts capture.
+    /// The provider still parses the original text and applies all action safety checks.
+    public static func draftIssue(_ raw: String, provider: String) -> String? {
+        guard isLocal(provider) else { return nil }
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return nil }
+        if text.unicodeScalars.count > 256 || text.rangeOfCharacter(from: .controlCharacters) != nil {
+            return "请一次只写一条指令，单行不超过 256 字。"
+        }
+        if text.hasPrefix("请") { text = String(text.dropFirst()).trimmingCharacters(in: .whitespaces) }
+        if text.hasPrefix("输入") {
+            return text.count > 2 ? nil : "请写出要输入的文字，例如「输入 你好」。"
+        }
+        while let last = text.last, "。！？".contains(last) { text.removeLast() }
+        text = text.trimmingCharacters(in: .whitespaces)
+        if ["向上滚动", "向下滚动", "上滑", "下滑"].contains(text) { return nil }
+        for verb in ["查找", "找到", "定位", "点击", "点按"] where text.hasPrefix(verb) {
+            let phrase = String(text.dropFirst(verb.count)).trimmingCharacters(in: .whitespaces)
+            let target = phrase.trimmingCharacters(in: CharacterSet(charactersIn: " “”。「」\""))
+            guard !target.isEmpty else { return "请写出屏幕上可见的文字，例如「查找 搜索」。" }
+            let normalized = target.precomposedStringWithCompatibilityMapping.filter { !$0.isWhitespace }
+            if normalized.unicodeScalars.count > 48 { return "目标文字太长。请只写要查找或点击的文字，最多 48 字。" }
+            let quoted = (phrase.hasPrefix("「") && phrase.hasSuffix("」")) || (phrase.hasPrefix("“") && phrase.hasSuffix("”"))
+                || (phrase.hasPrefix("\"") && phrase.hasSuffix("\""))
+            if !quoted && target.range(of: #"[，,；;]\s*(?:再|然后|接着|并|帮我)|然后(?:点击|输入|打开|填|查找)"#,
+                                       options: .regularExpression) != nil {
+                return "一次只能做一步。请先查找目标，核对位置后再提交下一条指令。"
+            }
+            return nil
+        }
+        if ["文件", "文档", "填表", "表格"].contains(where: text.contains) {
+            return "本机识屏不能跨应用读文件或填表。请先打开目标窗口，再用「查找」加上屏幕中可见的文字。"
+        }
+        return "本机识屏一次只做一步。请用「查找」「点击」「向下滚动」或「输入」开头。"
+    }
+
     /// Picker order: the key-free default first.
     public static var providerNames: [String] {
         [providerName] + BrainLaunch.providers.map(\.name).filter { $0 != providerName }

@@ -7,6 +7,7 @@ struct PopoverView: View {
     @ObservedObject var state: AppState
     var openSettings: () -> Void = {}
     var openHistory: () -> Void = {}
+    var openPractice: () -> Void = {}
     /// Return or 发送. The app delegate hands the focus back first when the talk key opened the popover.
     var submit: ((String) -> Void)? = nil
     @FocusState var askFocused: Bool
@@ -18,7 +19,15 @@ struct PopoverView: View {
                 brainProblem(note).padding(.horizontal, 14).padding(.bottom, 10)
             }
             askField.padding(.horizontal, 14)
-            voiceHint.padding(.horizontal, 14).padding(.top, 7)
+            if let issue = draftIssue, !state.listening {
+                Label(issue, systemImage: "info.circle")
+                    .font(T.callout).foregroundStyle(P.ink2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 14).padding(.top, 8)
+            } else {
+                voiceHint.padding(.horizontal, 14).padding(.top, 7)
+            }
             mode.padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 12)
             if let t = state.current {
                 Divider().overlay(P.hairline)
@@ -91,9 +100,11 @@ struct PopoverView: View {
 
     var draftEmpty: Bool { state.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
+    var draftIssue: String? { LocalVision.draftIssue(state.draft, provider: state.provider) }
+
     /// The only way a request leaves the draft: Return in the field or the 发送 button.
     func send() {
-        guard !draftEmpty else { return }
+        guard !draftEmpty, draftIssue == nil else { return }
         if let submit { submit(state.draft) } else { state.ask(state.draft) }
     }
 
@@ -110,7 +121,7 @@ struct PopoverView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(state.listening ? "停止收音" : "说话")
-            TextField("说一句或输入指令", text: $state.draft, axis: .vertical)
+            TextField(LocalVision.isLocal(state.provider) ? "试试「查找 屏幕上的文字」" : "说一句或输入指令", text: $state.draft, axis: .vertical)
                 .lineLimit(1...4)
                 .textFieldStyle(.plain)
                 .font(T.body)
@@ -119,7 +130,7 @@ struct PopoverView: View {
                 .onSubmit(send)
                 .accessibilityLabel("指令草稿")
             Button(state.effectiveMode == .dryRun ? "预演" : "执行", action: send).buttonStyle(PrimaryButton())
-                .disabled(draftEmpty).opacity(draftEmpty ? 0.45 : 1)
+                .disabled(draftEmpty || draftIssue != nil).opacity(draftEmpty || draftIssue != nil ? 0.45 : 1)
         }
         .padding(.leading, 6)
         .padding(.trailing, 6)
@@ -266,7 +277,7 @@ struct PopoverView: View {
                     StepGlyph(status: t.landed ? .done : .failed)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(t.title).font(T.body).foregroundStyle(P.ink).lineLimit(1).truncationMode(.middle)
-                        if let note = t.notes.last {
+                        if let note = t.displayNotes.last {
                             Text(note).font(T.caption).foregroundStyle(P.ink2).lineLimit(2)
                         }
                     }
@@ -284,6 +295,10 @@ struct PopoverView: View {
         HStack(spacing: 14) {
             Button("历史", action: openHistory).buttonStyle(LinkButton())
             if LocalVision.isLocal(state.provider) {
+                if state.onboarded {
+                    Button("识屏练习", action: openPractice).buttonStyle(LinkButton())
+                        .disabled(state.session != nil || state.status == .connecting)
+                }
                 Text(modelNote).font(T.caption).foregroundStyle(P.ink3)
             }
             Spacer()

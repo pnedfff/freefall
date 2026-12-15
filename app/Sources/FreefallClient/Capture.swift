@@ -37,6 +37,8 @@ public struct CaptureOptions: Sendable {
     public var heartbeat: Double = 1.0
     /// Let the model see Freefall's own windows (overlay, popover).
     public var includeOwnWindows = false
+    /// The onboarding exercise is always confined to this one Freefall window.
+    public var practiceWindowID: CGWindowID?
     /// Capture only this app's windows (name, bundle id or pid), at their screen positions.
     public var targetApp: String?
     /// How long a just-launched target app gets to appear on screen.
@@ -99,6 +101,12 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         return content.applications.first { $0.processID == pid }
     }
 
+    /// Never widen a missing, hidden or foreign practice window to display capture.
+    static func isPracticeWindow(id: CGWindowID, pid: pid_t?, onScreen: Bool, layer: Int,
+                                 requested: CGWindowID) -> Bool {
+        id == requested && requested != 0 && pid == ProcessInfo.processInfo.processIdentifier && onScreen && layer == 0
+    }
+
     public func start() async throws {
         var content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
         // A just-launched app can take a moment to appear in the shareable
@@ -106,6 +114,14 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         // model would see everything else on screen.
         var targetApp: SCRunningApplication?
         var running: NSRunningApplication?
+        var practice: SCWindow?
+        if let id = options.practiceWindowID {
+            guard options.targetApp == nil, let window = content.windows.first(where: {
+                Self.isPracticeWindow(id: $0.windowID, pid: $0.owningApplication?.processID,
+                                      onScreen: $0.isOnScreen, layer: $0.windowLayer, requested: id)
+            }) else { throw ScreenIssue.practiceUnavailable }
+            practice = window
+        }
         if let target = options.targetApp {
             let deadline = Date().addingTimeInterval(options.targetWait)
             while true {
@@ -126,6 +142,12 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         // With a target app, capture the display that holds its first
         // on-screen window (it may live on a secondary display).
         var displayID = options.displayID
+        if let practice {
+            guard let screen = content.displays.first(where: { $0.frame.contains(practice.frame) }) else {
+                throw ScreenIssue.practiceUnavailable
+            }
+            displayID = screen.displayID
+        }
         if let app = targetApp, let w = content.windows.first(where: {
             $0.owningApplication?.processID == app.processID && $0.isOnScreen && $0.windowLayer == 0
         }), let d = content.displays.first(where: { $0.frame.contains(CGPoint(x: w.frame.midX, y: w.frame.midY)) }) {
@@ -154,7 +176,15 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         case .display:
             // Whole display: only reachable without a target app.
             guard options.targetApp == nil else { throw Self.stoppedError }
-            if options.includeOwnWindows {
+            if let practice {
+                let r = practice.frame
+                guard let region = CaptureSource.cropRegion(windows: [(r.minX, r.minY, r.width, r.height)],
+                                                            display: fullDisplay, pad: 0) else {
+                    throw ScreenIssue.practiceUnavailable
+                }
+                display = region
+                filter = SCContentFilter(display: scDisplay, including: [practice])
+            } else if options.includeOwnWindows {
                 filter = SCContentFilter(display: scDisplay, excludingWindows: [])
             } else {
                 let own = content.applications.filter { $0.processID == me }
@@ -198,7 +228,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         }
         cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(max(1, options.maxFPS.rounded())))
         cfg.pixelFormat = kCVPixelFormatType_32BGRA
-        cfg.showsCursor = true
+        cfg.showsCursor = options.practiceWindowID == nil
         cfg.queueDepth = 3
         return cfg
     }

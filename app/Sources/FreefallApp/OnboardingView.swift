@@ -5,6 +5,7 @@ import SwiftUI
 /// Voice, one page per permission, then pick a model, a dry run, and the talk key.
 /// 540 x 470, hidden title bar.
 struct OnboardingView: View {
+    static let windowID = NSUserInterfaceItemIdentifier("Freefall.onboarding")
     enum Page: Int, CaseIterable { case microphone, screen, accessibility, model, tryIt, sayHi }
 
     @ObservedObject var state: AppState
@@ -15,13 +16,14 @@ struct OnboardingView: View {
     @ViewState var keySaved = false
     @ViewState var replacing = false
     @ViewState var saveFailed = false
+    var practiceOnly = false
     var finish: () -> Void = {}
 
     var body: some View {
         VStack(spacing: 0) {
             art.frame(height: page == .sayHi ? 145 : page == .model ? 160 : 200).clipped()
             VStack(alignment: .leading, spacing: 0) {
-                progress.padding(.bottom, 14)
+                if !practiceOnly { progress.padding(.bottom, 14) }
                 content
                 Spacer(minLength: 0)
             }
@@ -40,8 +42,16 @@ struct OnboardingView: View {
         }
         // macOS may ask the user to quit and reopen while changing Screen Recording.
         .onChange(of: page) { old, new in
-            if old == .screen || new == .screen {
+            if !practiceOnly && (old == .screen || new == .screen) {
                 state.defaults.set(new == .screen, forKey: "resumeScreenSetup")
+            }
+        }
+        .onChange(of: state.provider) { _, provider in
+            if practiceOnly && !LocalVision.isLocal(provider) { finish() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { event in
+            if let window = event.object as? NSWindow, window.identifier == Self.windowID, state.demo == .running {
+                state.resetSession("已关闭预演。")
             }
         }
         .onChange(of: granted) { _, g in
@@ -63,6 +73,10 @@ struct OnboardingView: View {
     var isPermissionPage: Bool { page.rawValue <= Page.accessibility.rawValue }
 
     func next() {
+        if practiceOnly {
+            if page == .screen { page = .tryIt } else { finish() }
+            return
+        }
         if let n = Page(rawValue: page.rawValue + 1) { page = n }
     }
 
@@ -97,10 +111,16 @@ struct OnboardingView: View {
             return Copy(title: "选择模型", body: "默认的“本机识屏”不需要 API Key。云模型的密钥存入登录钥匙串，只交给这台 Mac 上的 Freefall 服务。",
                         pane: "", waiting: "")
         case .tryIt:
+            if LocalVision.isLocal(state.provider) {
+                return Copy(title: "试试本机识屏", body: "点“开始预演”查找上方的文字。只识别练习窗口，不点击、不输入。", pane: "", waiting: "")
+            }
             return Copy(title: "预演一次", body: "让主屏幕上只出现一个“搜索”按钮，再试“\(LocalVision.tryPhrase)”。预演会识别画面并标出目标，不点击。",
                         pane: "", waiting: "")
         case .sayHi:
             let action = state.talkKey == nil ? "点击菜单栏弹窗里的麦克风" : "按住下方快捷键"
+            if LocalVision.isLocal(state.provider) {
+                return Copy(title: "试试语音指令", body: "打开目标应用，\(action)说“向下滚动”。先核对草稿，用预演检查动作。本机识屏一次只做一步。", pane: "", waiting: "")
+            }
             return Copy(title: "试试语音指令", body: "\(action)说“\(LocalVision.tryPhrase)”，核对草稿后按回车提交。", pane: "", waiting: "")
         }
     }
@@ -244,20 +264,26 @@ struct OnboardingView: View {
 
     // MARK: - Dry run
 
+    var practiceBusy: Bool {
+        practiceOnly && (state.session != nil || state.status == .connecting || !LocalVision.isLocal(state.provider))
+    }
+
     @ViewBuilder var tryIt: some View {
         HStack(spacing: 6) {
             switch state.demo {
             case .idle:
                 Image(systemName: "eye").foregroundStyle(P.ink3).font(.system(size: 12))
-                Text("模型：\(state.provider)（\(state.providerSpec)）").font(T.callout).foregroundStyle(P.ink2)
+                Text(LocalVision.isLocal(state.provider) ? "练习口令：\(LocalVision.tryPhrase)" : "模型：\(state.provider)（\(state.providerSpec)）")
+                    .font(T.callout).foregroundStyle(P.ink2)
                     .fixedSize(horizontal: false, vertical: true)
             case .running:
                 ProgressView().controlSize(.mini)
-                Text(state.brainNote ?? (state.status == .connected ? "正在识别屏幕并规划" : "连接中"))
+                Text(state.brainNote ?? (state.status == .connected ? "正在识别目标文字" : "连接中"))
                     .font(T.callout).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)
             case .done(let n, let said):
                 Image(systemName: "checkmark.circle.fill").foregroundStyle(P.landed).font(.system(size: 12))
-                Text((said.isEmpty ? "" : "\u{201C}\(said)\u{201D}\n") + "规划了 \(n) 步，没有点击或输入。")
+                Text(LocalVision.isLocal(state.provider) ? "已定位到上方的“搜索”，没有点击或输入。" :
+                    (said.isEmpty ? "" : "\u{201C}\(said)\u{201D}\n") + "规划了 \(n) 步，没有点击或输入。")
                     .font(T.callout).foregroundStyle(P.ink2).lineLimit(4).fixedSize(horizontal: false, vertical: true)
             case .failed(let why):
                 Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(P.cutaway).font(.system(size: 12))
@@ -269,11 +295,12 @@ struct OnboardingView: View {
         .padding(.bottom, 12)
         HStack(spacing: 10) {
             if case .done = state.demo {
-                Button("继续") { next() }.buttonStyle(PrimaryButton())
+                Button(practiceOnly ? "完成" : "继续") { next() }.buttonStyle(PrimaryButton())
                 Button("再试一次") { state.runDemo() }.buttonStyle(SecondaryButton())
+                    .disabled(practiceBusy)
             } else {
-                Button("开始预演") { state.runDemo() }.buttonStyle(PrimaryButton())
-                    .disabled(state.demo == .running)
+                Button(state.demo == .running ? "预演中…" : "开始预演") { state.runDemo() }.buttonStyle(PrimaryButton())
+                    .disabled(state.demo == .running || practiceBusy)
                 if state.status == .captureFailed {
                     Button("检查录屏权限") {
                         state.demo = .idle
@@ -281,7 +308,10 @@ struct OnboardingView: View {
                         page = .screen
                     }.buttonStyle(SecondaryButton())
                 }
-                Button("跳过") { next() }.buttonStyle(SecondaryButton())
+                Button(practiceOnly ? "关闭" : "跳过") {
+                    if state.demo == .running { state.resetSession("已跳过预演。") }
+                    next()
+                }.buttonStyle(SecondaryButton())
             }
         }
     }
@@ -351,15 +381,18 @@ struct OnboardingView: View {
                     BuddyView(state: .thinking).scaleEffect(1.8).offset(y: 50)
                 }
             case .tryIt:
-                ZStack {
-                    RoundedRectangle(cornerRadius: 8).fill(.white.opacity(0.85))
-                        .frame(width: 200, height: 120)
-                        .shadow(color: .black.opacity(0.15), radius: 10, y: 6)
-                    Circle().stroke(P.canopy, style: StrokeStyle(lineWidth: 2, dash: [4, 3])).frame(width: 40, height: 40)
-                        .offset(x: 40, y: 10)
-                    Text("预演").font(.system(size: 10, weight: .bold)).tracking(1).foregroundStyle(P.canopy)
-                        .offset(x: -54, y: -42)
-                    BuddyView(state: .working).scaleEffect(1.6).offset(x: 40 + 18, y: 10 + 18)
+                if LocalVision.isLocal(state.provider) {
+                    Text("搜索").font(.system(size: 48, weight: .semibold))
+                        .foregroundStyle(.black.opacity(0.86)).frame(width: 234, height: 115)
+                        .background(RoundedRectangle(cornerRadius: 16).fill(.white))
+                        .shadow(color: .black.opacity(0.13), radius: 13, y: 8)
+                        .overlay {
+                            if case .done = state.demo {
+                                CornerBrackets().stroke(P.canopy, lineWidth: 2).padding(-10)
+                            }
+                        }
+                } else {
+                    previewArt
                 }
             case .sayHi:
                 ZStack {
@@ -367,7 +400,7 @@ struct OnboardingView: View {
                         Circle().stroke(P.canopy.opacity(0.3 - Double(i) * 0.12), lineWidth: 2)
                             .frame(width: 96 + CGFloat(i) * 40, height: 96 + CGFloat(i) * 40)
                     }
-                    BuddyView(state: .listening, micLevel: 0.4).scaleEffect(2.4)
+                    BuddyView(state: .listening, micLevel: 0.4).scaleEffect(1.8)
                     if replied {
                         Text("好的，文字先放进草稿。")
                             .font(T.bubble).foregroundStyle(P.ink)
@@ -381,6 +414,19 @@ struct OnboardingView: View {
         }
         .environment(\.colorScheme, .light)
         .accessibilityHidden(true)
+    }
+
+    private var previewArt: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 8).fill(.white.opacity(0.85))
+                .frame(width: 200, height: 120)
+                .shadow(color: .black.opacity(0.15), radius: 10, y: 6)
+            Circle().stroke(P.canopy, style: StrokeStyle(lineWidth: 2, dash: [4, 3])).frame(width: 40, height: 40)
+                .offset(x: 40, y: 10)
+            Text("预演").font(.system(size: 10, weight: .bold)).tracking(1).foregroundStyle(P.canopy)
+                .offset(x: -54, y: -42)
+            BuddyView(state: .working).scaleEffect(1.6).offset(x: 40 + 18, y: 10 + 18)
+        }
     }
 }
 
