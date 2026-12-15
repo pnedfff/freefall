@@ -163,7 +163,7 @@ struct HistoryView: View {
 
     func actionRow(_ n: Int, _ s: Step, scale: Double) -> some View {
         let values = [s.see, s.send, s.think, s.act, s.app, s.check].map { $0 ?? 0 }
-        let width: Double = 230
+        let width: Double = 180  // leave room for the sidebar and elapsed time at 780 pt
         return HStack(spacing: 10) {
             Text("\(n)").font(T.mono).foregroundStyle(P.ink3).frame(width: 16, alignment: .leading)
             VStack(alignment: .leading, spacing: 2) {
