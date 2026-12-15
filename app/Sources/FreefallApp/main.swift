@@ -12,11 +12,12 @@ import SwiftUI
 //                                     render one window with sample data for screenshots
 //                                     (no brain connection, no microphone, no prompts)
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSWindowDelegate {
     let state = AppState.shared
     var statusItem: NSStatusItem?
     let popover = NSPopover()
     var windows: [String: NSWindow] = [:]
+    var formModel: CodexFormModel?
     var hotkey: Hotkey?
     var labelObserver: Any?
     /// The app that was in front when the popover opened. Sending from the
@@ -58,11 +59,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             return true
         }
         state.presentDraft = { [weak self] in self?.presentDraft() }
+        state.openCodexForm = { [weak self] text in self?.showForm(text) }
+        state.pasteCodexTable = { [weak self] in
+            guard let self else { return }
+            let draft = self.state.draft
+            self.showForm(WeChatForm(draft) == nil ? "" : draft, paste: true)
+        }
         // Nothing connects or captures the screen until the user asks for something.
         if !state.onboarded { show("onboarding") }
     }
 
     func applicationWillTerminate(_ n: Notification) {
+        formModel?.clear()
         state.cancelListening()
         state.session?.close()
         state.brain.stop()  // only stops a brain this app started
@@ -131,6 +139,64 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         if openedByKey { handBack() }  // dismissed without sending
         returnTo = nil
         openedByKey = false
+    }
+
+    func showForm(_ text: String, paste: Bool = false) {
+        guard state.canOpenForm else { return }
+        returnTo = nil
+        popover.performClose(nil)
+        if let existing = windows["form"] {
+            existing.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+        let model = CodexFormModel(task: text, makePickup: { [weak self] in
+            WeChatDesktop(screenVerified: self?.state.screenAccess.status == .verified)
+        })
+        model.available = { [weak self] in
+            guard let self else { return false }
+            return self.state.session == nil && !self.state.live && self.state.status != .connecting
+        }
+        formModel = model
+        state.formIsOpen = true
+        if paste { model.switchSource(true) }
+        let view = CodexFormView(model: model) { [weak self] in self?.windows["form"]?.performClose(nil) }
+        let window = NSWindow(contentViewController: NSHostingController(rootView: view))
+        window.styleMask = [.titled, .closable, .miniaturizable]
+        window.title = "Freefall · 交给 Codex"
+        window.isReleasedWhenClosed = false
+        window.delegate = self
+        model.revealForm = { [weak window] in
+            // Bring the result back only if the user hasn't switched to unrelated work.
+            let front = NSWorkspace.shared.frontmostApplication
+            guard NSApp.isActive || front?.bundleIdentifier == "com.tencent.xinWeChat" else { return }
+            window?.makeKeyAndOrderFront(nil)
+            NSApp.activate()
+        }
+        window.center()
+        windows["form"] = window
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        if paste { model.pasteTable() }
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        guard sender === windows["form"], let model = formModel, model.saved == nil,
+              !model.idle || model.stage == .review else { return true }
+        let alert = NSAlert()
+        alert.messageText = model.idle ? "关闭未保存的草稿？" : "停止任务并关闭？"
+        alert.informativeText = "关闭会清空此窗口内的材料和草稿，原文件不变。"
+        alert.addButton(withTitle: "继续编辑")
+        alert.addButton(withTitle: "关闭")
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow, window === windows["form"] else { return }
+        formModel?.clear()
+        formModel = nil
+        windows["form"] = nil
+        state.formIsOpen = false
     }
 
     func show(_ name: String) {

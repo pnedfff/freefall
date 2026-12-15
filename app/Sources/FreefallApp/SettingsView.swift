@@ -271,7 +271,7 @@ struct SettingsView: View {
                     DropMark(size: 36)
                     VStack(alignment: .leading) {
                         Text("Freefall").font(T.title)
-                        Text("版本 \(Freefall.version)。开源，可更换模型。").font(T.callout).foregroundStyle(P.ink2)
+                        Text("版本 \(Freefall.version) · 微信取表与 Codex 填表 · 预发布版（208）").font(T.callout).foregroundStyle(P.ink2)
                     }
                 }
             }

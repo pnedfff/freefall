@@ -73,6 +73,7 @@ struct HistoryView: View {
         let scale = max(1, t.steps.map(\.totalMs).max() ?? 1)
         let waited = t.steps.compactMap(\.waitedMs).reduce(0, +)
         let replayIssue = LocalVision.draftIssue(t.title, provider: state.provider)
+        let chatForm = t.retry(for: state.provider)?.usesWeChat == true
         return ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 VStack(alignment: .leading, spacing: 4) {
@@ -80,10 +81,10 @@ struct HistoryView: View {
                     Text(meta(t, waited: waited)).font(T.caption).foregroundStyle(P.ink2)
                 }
                 if let replayIssue, editingRetry == nil {
-                    Label(replayIssue, systemImage: "info.circle")
+                    Label(chatForm ? "在微信复制表格文件或拖入附件，核对后再交给 Codex。" : replayIssue, systemImage: "info.circle")
                         .font(T.body).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)
                 }
-                if !t.displayNotes.isEmpty && (t.displayNotes.count != 1 || t.displayNotes.first != replayIssue) {
+                if !chatForm && !t.displayNotes.isEmpty && (t.displayNotes.count != 1 || t.displayNotes.first != replayIssue) {
                     Text(t.displayNotes.joined(separator: " ")).font(T.body).foregroundStyle(P.ink2)
                         .padding(12).frame(maxWidth: .infinity, alignment: .leading)
                         .background(RoundedRectangle(cornerRadius: Theme.Radius.card).fill(P.surfaceSunken))
@@ -108,6 +109,10 @@ struct HistoryView: View {
                             }
                             .buttonStyle(PrimaryButton()).disabled(state.retryBusy)
                             .opacity(state.retryBusy ? 0.5 : 1)
+                        }
+                        if replayIssue != nil && !chatForm {
+                            Button(state.formIsOpen ? "返回填表窗口" : "交给 Codex") { state.openCodexForm(t.title) }
+                                .buttonStyle(SecondaryButton()).disabled(!state.canOpenForm)
                         }
                         Button("复制日志") {
                             let log = t.steps.map { "\($0.line)\t\(String(format: "%.2f s", $0.totalMs / 1000))" }.joined(separator: "\n")

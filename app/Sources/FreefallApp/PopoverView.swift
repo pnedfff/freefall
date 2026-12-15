@@ -36,8 +36,11 @@ struct PopoverView: View {
 
     @ViewBuilder var composer: some View {
         askField.padding(.horizontal, 14)
-        if let issue = draftIssue, !state.listening {
-            Label(issue, systemImage: "info.circle")
+        if state.formIsOpen {
+            Text("填表窗口已打开。关闭后可继续识屏。").font(T.callout).foregroundStyle(P.ink2)
+                .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.top, 8)
+        } else if let issue = draftIssue, !state.listening {
+            Label(wechatForm ? "在微信复制表格，点「粘贴表格」即可填表。也可以直接拖入。" : formSuggested ? "先选表格、核对要分享的内容，确认后才会发送给 Codex。" : issue, systemImage: "info.circle")
                 .font(T.callout).foregroundStyle(P.ink2)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -112,12 +115,20 @@ struct PopoverView: View {
 
     var draftEmpty: Bool { state.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
-    var canSend: Bool { !draftEmpty && draftIssue == nil && state.retrySourceID == nil }
+    var canSend: Bool { !state.formIsOpen && !draftEmpty && draftIssue == nil && state.retrySourceID == nil }
 
     var draftIssue: String? { LocalVision.draftIssue(state.draft, provider: state.provider) }
 
+    var wechatForm: Bool { WeChatForm(state.draft) != nil }
+
+    var formSuggested: Bool {
+        draftIssue != nil && !state.listening && !state.formIsOpen &&
+            (wechatForm || ["文件", "文档", "填", "表格", "报名", "登记"].contains(where: state.draft.contains))
+    }
+
     /// The only way a request leaves the draft: Return in the field or the 发送 button.
     func send() {
+        if formSuggested && state.canOpenForm { state.openCodexForm(state.draft); return }
         guard canSend else { return }
         if let submit { submit(state.draft) } else { state.ask(state.draft) }
     }
@@ -143,8 +154,14 @@ struct PopoverView: View {
                 .focused($askFocused)
                 .onSubmit(send)
                 .accessibilityLabel("指令草稿")
-            Button(state.effectiveMode == .dryRun ? "预演" : "执行", action: send).buttonStyle(PrimaryButton())
-                .disabled(!canSend).opacity(canSend ? 1 : 0.45)
+            if formSuggested {
+                Button(wechatForm ? "微信取表" : "交给 Codex") { state.openCodexForm(state.draft) }
+                    .buttonStyle(PrimaryButton()).fixedSize().disabled(!state.canOpenForm)
+                    .opacity(state.canOpenForm ? 1 : 0.45)
+            } else {
+                Button(state.effectiveMode == .dryRun ? "预演" : "执行", action: send).buttonStyle(PrimaryButton())
+                    .disabled(!canSend).opacity(canSend ? 1 : 0.45)
+            }
         }
         .padding(.leading, 6)
         .padding(.trailing, 6)
@@ -286,7 +303,7 @@ struct PopoverView: View {
                 HStack {
                     SectionHeader(text: "最近")
                     if !state.recent.isEmpty {
-                        Text(state.retryBusy ? "当前操作结束后可重试" : "重试仅预演")
+                        Text(state.retryBusy ? "当前操作结束后可重试" : "单步重试仅预演")
                             .font(T.caption).foregroundStyle(P.ink3).fixedSize()
                     }
                 }
@@ -304,16 +321,26 @@ struct PopoverView: View {
     }
 
     var footer: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: 12) {
             Button("历史", action: openHistory).buttonStyle(LinkButton())
             if LocalVision.isLocal(state.provider) {
                 if state.onboarded {
                     Button("识屏练习", action: openPractice).buttonStyle(LinkButton())
-                        .disabled(state.session != nil || state.status == .connecting)
+                        .disabled(state.formIsOpen || state.session != nil || state.status == .connecting)
                 }
-                Text(modelNote).font(T.caption).foregroundStyle(P.ink3)
+                Text("本机识屏").font(T.caption).foregroundStyle(P.ink3).lineLimit(1)
             }
-            Spacer()
+            Spacer(minLength: 0)
+            if !state.formIsOpen {
+                Button("粘贴表格", action: state.pasteCodexTable)
+                    .buttonStyle(LinkButton(color: P.canopyDeep)).fixedSize().disabled(!state.canOpenForm)
+                    .help("复制一份 Excel 或 Word 文件后，点这里查看待填字段。不会读取剪贴板文字。")
+            }
+            if !formSuggested {
+                Button(state.formIsOpen ? "返回填表" : "交给 Codex") { state.openCodexForm(state.draft) }
+                    .buttonStyle(LinkButton()).fixedSize().disabled(!state.canOpenForm)
+                    .help("选择表格和资料，确认后再发送给 Codex")
+            }
             Button("退出") { NSApp.terminate(nil) }.buttonStyle(LinkButton())
         }
     }

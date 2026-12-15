@@ -41,7 +41,7 @@ demo: $(PY)
 test: test-python test-swift
 
 test-python: $(PY)
-	$(PY) -m pip install --quiet --disable-pip-version-check -e '.[dev]' 2>/dev/null || uv pip install --quiet --python $(PY) -e '.[dev]'
+	$(PY) -m pip install --quiet --disable-pip-version-check -e '.[dev,forms]' 2>/dev/null || uv pip install --quiet --python $(PY) -e '.[dev,forms]'
 	$(PY) -m pytest -p no:cacheprovider
 
 test-swift:

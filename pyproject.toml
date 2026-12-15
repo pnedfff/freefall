@@ -67,6 +67,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# Read and patch Office forms locally. Pin the Excel reader, its XML writer,
+# the hardened XML loader and the OOXML part editor separately.
+forms = ["openpyxl==3.1.5", "et-xmlfile==2.0.0", "defusedxml==0.7.1", "lxml==6.0.2"]
 # Live microphone input. Not needed for --voice-file.
 voice = ["sounddevice==0.5.6"]
 dev = ["pytest==9.2.0", "iniconfig==2.3.1", "packaging==26.4", "pluggy==1.7.0", "pygments==2.21.0"]

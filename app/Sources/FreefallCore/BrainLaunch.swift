@@ -95,6 +95,14 @@ public enum BrainLaunch {
                                host: String, port: Int, providerSpec: String,
                                exists: (String) -> Bool) throws -> Command {
         let serve = ["-m", "freefall.cli", "serve", "--host", host, "--port", String(port), "--provider", providerSpec]
+        #if FREEFALL_BUNDLED
+        // A release must never run a Python interpreter from another checkout.
+        let embedded = bundlePath + "/Contents/Resources/Runtime/bin/python3.13"
+        guard exists(embedded) else { throw LaunchError.notInstalled }
+        let flags = ["-I", "-B", "-u"]
+        let decision = providerSpec == "vision:zh" ? ["--decider", "local"] : []
+        return Command(executable: embedded, arguments: flags + serve + decision)
+        #else
         let nearRoot = rootNextTo(bundlePath: bundlePath)
         if providerSpec == "vision:zh", exists(nearRoot + "/.venv/bin/python") {
             return Command(executable: nearRoot + "/.venv/bin/python", arguments: serve + ["--decider", "local"])
@@ -108,16 +116,25 @@ public enum BrainLaunch {
             return Command(executable: uv, arguments: ["run", "--quiet", "--project", root, "python"] + serve)
         }
         throw LaunchError.notInstalled
+        #endif
     }
 
+    #if FREEFALL_BUNDLED
+    public static let notInstalledMessage = "未找到内置运行环境，请重新安装完整的 Freefall 试用版。"
+    #else
     public static let notInstalledMessage =
         "Freefall could not find its brain. In the Freefall folder, run: make app"
+    #endif
 
     /// Turn the tail of the brain's log into one plain sentence.
     public static func explain(logTail: String, port: Int) -> String {
         let t = logTail
         if t.contains("No module named") || t.contains("ModuleNotFoundError") {
+            #if FREEFALL_BUNDLED
+            return "内置运行环境不完整，请重新安装 Freefall 试用版。"
+            #else
             return "The brain's Python setup is incomplete. In the Freefall folder, run: make app"
+            #endif
         }
         if t.contains("already in use") || t.contains("Address already in use") || t.contains("Errno 48") {
             return "Port \(port) is taken by another program. Quit it, or change the brain URL in Settings."

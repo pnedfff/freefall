@@ -116,6 +116,10 @@ final class AppState: ObservableObject {
     var dictationWrote = ""
     /// Shows the draft after the talk key is released (set by the app delegate).
     var presentDraft: () -> Void = {}
+    var openCodexForm: (String) -> Void = { _ in }
+    var pasteCodexTable: () -> Void = {}
+    @Published var formIsOpen = false
+    var canOpenForm: Bool { formIsOpen || (!retryBusy && session == nil) }
     var connectTicket = 0
     /// Brain task ids restart at 1 in every session; history keeps sessions apart with this prefix.
     var sessionTag = ""
@@ -179,7 +183,7 @@ final class AppState: ObservableObject {
     var recent: [TaskRecord] { Array(tasks.lazy.filter { $0.state == "done" || $0.state == "stopped" }.prefix(3)) }
 
     var retryBusy: Bool {
-        retrySourceID != nil || live || listening || dictation.phase != .idle || demo == .running ||
+        formIsOpen || retrySourceID != nil || live || listening || dictation.phase != .idle || demo == .running ||
             status == .connecting || !pendingText.isEmpty || tasks.contains { $0.state == "active" || $0.state == "queued" }
     }
 
@@ -437,6 +441,7 @@ final class AppState: ObservableObject {
     }
 
     func ask(_ text: String) {
+        guard !formIsOpen else { voiceNote = "请先关闭填表窗口，再使用识屏。"; return }
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty, LocalVision.draftIssue(t, provider: provider) == nil else { return }
         cancelListening()
@@ -464,6 +469,7 @@ final class AppState: ObservableObject {
 
     /// Always dry-run. With 本机识屏 only the practice window is visible to the reader.
     func runDemo() {
+        guard !formIsOpen else { demo = .failed("请先关闭填表窗口，再使用识屏。"); return }
         if let missing = missingKey {
             demo = .failed(missing + "也可以返回上一步改用本机识屏或演示模型。")
             return
@@ -503,6 +509,7 @@ final class AppState: ObservableObject {
     /// the screen and acts through the same safety gate and modes.
     /// Cloud models only: 本机识屏 never starts it.
     func setLive(_ on: Bool) {
+        if on && formIsOpen { voiceNote = "请先关闭填表窗口，再开启实时模式。"; return }
         if on == live { return }
         if !on { endLive(notify: true); return }
         guard LocalVision.allowsLive(provider: provider) else {

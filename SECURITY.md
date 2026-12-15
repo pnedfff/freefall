@@ -6,7 +6,14 @@ Freefall can see your screen and, in `--live` mode, control your mouse and keybo
 
 Please report privately to the maintainers (open a private security advisory on the repository once it is public). Do not open a public issue for vulnerabilities. We aim to reply within 7 days.
 
-## What the project guarantees
+## Mac form assistant
+
+- The normal paste, drop and file-picker paths run locally. They do not search chats or start screen capture. Paste accepts a single file or a native Office representation, never a path copied as plain text.
+- The separate experimental WeChat search screen explicitly initiates real app actions, including possible file download and clipboard replacement. It is not a dry-run command. It stops at protected windows and ambiguous targets; automatic retrieval has not been validated end to end in a real WeChat conversation.
+- Generating a draft requires a separate confirmation. The form assistant submits the selected field IDs and labels, instructions and reference text through the ChatGPT-authenticated Codex CLI. Check both text boxes before sharing. The form worker does not attach the original file or screen image and does not fall back to an API key.
+- Review proposed values before saving a new copy. The assistant preserves the other parts of the original document; do not treat the result as a sanitized document.
+
+## CLI guarantees
 
 - **Dry-run by default.** Nothing is injected unless you pass `--live` and confirm at the prompt.
 - **Kill switch.** Esc twice within 1 s stops the run and releases held keys. Real mouse or keyboard input pauses the agent. `--live` refuses to start if the listen-only input tap cannot be installed.

@@ -59,12 +59,18 @@ if [ ! -x "$VENV/bin/python" ] || ! "$VENV/bin/python" -c 'import sys; sys.exit(
   fi
 fi
 echo "    $("$VENV/bin/python" --version) at $VENV"
+# Keep --brain independent of the optional form assistant.
+PROJECT=.
+if [ "$APP_BUILD" = 1 ]; then PROJECT='.[forms]'; fi
 if [ -n "$UV" ]; then
-  "$UV" pip install --quiet --python "$VENV/bin/python" -e "$ROOT"
+  "$UV" pip install --quiet --python "$VENV/bin/python" -e "$PROJECT"
 else
-  "$VENV/bin/python" -m pip install --quiet --disable-pip-version-check -e "$ROOT"
+  "$VENV/bin/python" -m pip install --quiet --disable-pip-version-check -e "$PROJECT"
 fi
 "$VENV/bin/python" -m freefall.cli --version >/dev/null || fail "the brain did not import; see the pip output above"
+if [ "$APP_BUILD" = 1 ]; then
+  "$VENV/bin/python" -I -B -c 'import freefall.form_draft' || fail "form assistant dependencies failed to load"
+fi
 echo "    brain installed (pinned dependencies)"
 
 # Tell the app where its brain is. Paths only, never keys.

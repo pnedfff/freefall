@@ -2,7 +2,10 @@ import FreefallCore
 import SwiftUI
 
 extension HistoryRetry {
+    var usesWeChat: Bool { action == .edit && WeChatForm(title) != nil }
+
     var label: String {
+        if usesWeChat { return "微信取表" }
         switch action {
         case .preview: return "重试"
         case .edit: return "改后重试"
@@ -10,12 +13,14 @@ extension HistoryRetry {
         }
     }
 
-    var symbol: String { action == .preview ? "arrow.clockwise" : "square.and.pencil" }
+    var symbol: String { usesWeChat ? "bubble.left.and.bubble.right" : action == .preview ? "arrow.clockwise" : "square.and.pencil" }
 
     /// The entire recent row and the button in History take the same path.
     func select(in state: AppState, editor: Binding<HistoryRetry?>) {
         guard !state.retryBusy else { return }
-        if action == .preview {
+        if usesWeChat && state.canOpenForm {
+            state.openCodexForm(title)
+        } else if action == .preview {
             state.retry(self)
         } else {
             editor.wrappedValue = self
@@ -50,8 +55,15 @@ struct RetryEditor: View {
                 .accessibilityLabel("重试口令").onSubmit(submit)
             Text(hint).font(T.callout).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 10) {
-                Button("预演重试", action: submit).buttonStyle(PrimaryButton()).disabled(!canSubmit)
-                    .opacity(canSubmit ? 1 : 0.45)
+                if request.action == .edit && issue != nil {
+                    Button(state.formIsOpen ? "返回填表窗口" : WeChatForm(text) != nil ? "微信取表" : "交给 Codex") {
+                        state.openCodexForm(text)
+                        close()
+                    }.buttonStyle(PrimaryButton()).disabled(!state.canOpenForm)
+                } else {
+                    Button("预演重试", action: submit).buttonStyle(PrimaryButton()).disabled(!canSubmit)
+                        .opacity(canSubmit ? 1 : 0.45)
+                }
                 Button("取消", action: close).buttonStyle(SecondaryButton()).keyboardShortcut(.cancelAction)
             }
         }
@@ -60,7 +72,12 @@ struct RetryEditor: View {
     }
 
     var hint: String {
-        if let issue { return issue }
+        if let issue {
+            if request.action == .edit {
+                return WeChatForm(text) != nil ? "在微信复制或拖入表格，核对后再确认分享。" : "可以从本机或微信选择表格，核对分享内容后才会交给 Codex。"
+            }
+            return issue
+        }
         if state.retryBusy { return "请等当前操作结束后再重试。" }
         if request.action == .edit { return "将按当前画面重新预演，不点击、不输入。" }
         if LocalVision.scripted(provider: request.provider) { return "演示模型只会预演固定脚本。" }
@@ -107,7 +124,7 @@ struct RecentRetryRow: View {
         .onHover { hovered = $0 }
         .help([task.title, task.displayNotes.last].compactMap { $0 }.joined(separator: "\n"))
         .accessibilityLabel("\(request.label)：\(task.title)")
-        .accessibilityHint(request.action == .preview ? "按当前画面重新预演" : "打开独立编辑框，核对后预演")
+        .accessibilityHint(request.usesWeChat ? "打开取表窗口核对联系人，不立即操作微信" : request.action == .preview ? "按当前画面重新预演" : "打开独立编辑框，核对后预演")
     }
 
     private var badge: some View {

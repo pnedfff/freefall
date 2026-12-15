@@ -6,7 +6,7 @@ Thanks for helping. A few rules keep this project safe to run on people's machin
 
 ```bash
 uv venv --python 3.12 .venv
-uv pip install --python .venv/bin/python -e ".[dev]"
+uv pip install --python .venv/bin/python -e ".[dev,forms]"
 .venv/bin/python -m pytest
 ```
 

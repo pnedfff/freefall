@@ -8,6 +8,8 @@
 
 ## Freefall 中文版 · macOS / Windows
 
+**Mac 填表（预发布版 208）**：复制一份已下载的 Excel 或 Word 文件，点菜单栏水滴 → **粘贴表格**。在本机核对字段，再决定是否用 ChatGPT 订阅生成草稿。[下载 Mac 预发布包](https://github.com/pnedfff/freefall/releases/tag/v0.2.0-zh.7) · [填写步骤与导入故障排查](#mac-forms)
+
 在 Mac 上，先用 **本机识屏 → 识屏练习** 找到练习窗口里的“搜索”。Windows 用户可打开带有“搜索”按钮的窗口，试一句 **「查找 搜索」**。两端都可以先预演，不需要 API Key。
 
 | 平台 | 识别方式 | 从这里开始 |
@@ -22,7 +24,7 @@
 
 Apple 芯片 Mac 可直接从 [Releases](https://github.com/pnedfff/freefall/releases) 下载 DMG，把 Freefall 拖进“应用程序”后从那里启动。预发布包采用 ad hoc 签名，未经 Apple 公证，更新后 macOS 可能要求重新授权。
 
-从源码构建时，准备 Swift 6 命令行工具和 Python 3.11+ 或 uv。第一次构建会下载依赖。
+从源码构建时，准备 Swift 6 命令行工具和 Python 3.11+ 或 uv。第一次构建会下载依赖。`make app` 会安装表格组件，开发版使用项目的 `.venv`；预发布 DMG 内置 Python，不依赖源码目录。
 
 ```bash
 git clone https://github.com/pnedfff/freefall.git
@@ -41,7 +43,7 @@ open app/build/Freefall.app
 - **改后重试**：在独立编辑框里把不支持的请求改成单步口令，再点 **预演重试**。取消不会改变原记录。
 - **确认重试**：选择其他模型时先核对内容；云模型可能收到口令和画面。任务运行、听写或实时模式开启时，重试会暂时停用。
 
-**为什么长指令不能提交？** 本机识屏用 Apple Vision 找文字，一次只执行一个动作。它不能跨应用理解文档、填写并提交表格。无法解析的口令会留在草稿中，这次提交不会启动录屏。切换到后台或前台只改变操作方式，不会增加任务规划能力。
+**为什么有些长指令不能直接执行？** 本机识屏一次只做一个动作。填表是独立入口：历史记录中的微信填表请求可点 **微信取表**，其他文档请求可点 **交给 Codex**。打开窗口不会启动录屏或把原话发到云端。
 
 **录屏开关已打开，Freefall 仍然提示未授权？** 在引导第 2 步或 Freefall 的 **设置 → 隐私 → 屏幕录制** 点 **重新检测**。它只向系统查询有没有可共享的屏幕，不截取画面。首次使用请点 **请求录屏权限** 并在系统弹窗中允许。
 
@@ -57,6 +59,20 @@ open app/build/Freefall.app
 | `输入 你好` | 仅向可识别的普通文本框输入，不按回车。真实输入前再次确认 |
 
 **隐私与边界**：本机识屏只用本机服务和离线判定器；草稿提交后才开始采集。不要在敏感窗口使用，或在口令中写入密码。OCR 会读错、漏读，文字也未必是按钮；操作回执不等于目标应用已完成任务。常见发送、支付、删除等按钮会被拒绝，其他重要操作也请手动完成。选择云端规划器可能传输屏幕和请求；Live 可能传输持续音频并产生费用。
+
+<a id="mac-forms"></a>
+### Mac：用附件生成填表草稿
+
+1. **导入。** 在微信或访达中复制一个已下载的 .xlsx 或 .docx 文件，点菜单栏水滴 → **粘贴表格**。也可以点 **交给 Codex → 从微信取表**，把文件拖入虚线框。支持普通表格，优先用左边有字段名、右边留空的版式；每个文件最大 12 MB，最多 80 个候选字段。
+2. **核对。** 检查文件名和字段，去掉不想分享的字段。在右侧补充填写要求和必要资料，或添加一份 Word、Excel、文字版 PDF、TXT、CSV 或 MD。取消勾选字段不会自动删改右侧文字。没有现成文件时，可以在本机选表页点 **试用虚构示例**。
+3. **生成。** 只有点 **确认并交给 Codex** 才会通过本机的 Codex CLI 发送选中字段的编号与名称、填写要求和资料摘录，消耗 ChatGPT 订阅额度。不会附上源文件、文件路径或微信画面。请先删除不想分享的内容。
+4. **另存。** 逐项核对建议值和原文依据。缺信息、引用不匹配或来源冲突时留空，可手动补充并勾选。点 **另存副本**，使用新文件名；不覆盖原件，不自动发送。
+
+**粘贴失败时**，先确认复制的是附件本身，而不是文字或链接。如果地址过期或没有读取权限，把表格另存到“下载”，在同一窗口点 **选择文件继续**，不用重输任务。旧版或加密文档须先用原应用另存为未加密的 .xlsx 或 .docx；只改后缀无效。
+
+**生成条件**：另行安装 [Codex CLI](https://developers.openai.com/codex/cli/)，使用 ChatGPT 登录，可用 `codex login status` 查看登录方式。此版请求 `gpt-6.3-astra`，需要账号具备相应模型访问和额度；CLI 需支持临时会话、只读沙盒和结构化输出。订阅不可用时不改走 API Key。导入和预览不需要模型。
+
+**自动查找 · 待实测**：只有在独立的自动查找页点 **打开微信并取表** 或 **检查当前聊天** 才会实际操作微信，区别于单步口令的预演。自动查找可能切换窗口、搜索、滚动、下载并替换剪贴板；按 Esc 可停止。只在本机识别微信窗口，遇到受保护窗口或无法确认的会话会停止。真实微信的自动取件尚未完成端到端验证，建议使用复制或拖入，无需关闭微信的窗口保护。
 
 ### 上游功能说明 · Advanced Mac features
 
@@ -111,7 +127,7 @@ flowchart LR
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-pip install -e ".[dev]"            # add ,voice for the microphone: ".[dev,voice]"
+pip install -e ".[dev,forms]"            # add ,voice for the microphone: ".[dev,forms,voice]"
 ```
 
 Grant Screen Recording, Accessibility and Input Monitoring to the terminal you run it from, then check your setup. `doctor` shows permissions, which API keys it can see (names only, never values) and which models answer, then lists what to fix in plain words, with the exact System Settings page to open:
@@ -345,7 +361,7 @@ Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
 
 **Where do my keys go?** The app keeps them in your login Keychain and passes them to the brain it starts, as environment variables of that one process. The command line reads them from your environment. They are never written to files or logs.
 
-**What leaves my Mac?** In the Mac app, 本机识屏 uses local Vision and a local decision engine. Push-to-talk uses on-device speech recognition. Other providers can receive images and text, and Live or CLI voice can send audio. Dry-run only prevents input injection.
+**What leaves my Mac?** The separate form assistant sends the fields and text you confirm to Codex. In the Mac app, 本机识屏 uses local Vision and a local decision engine. Push-to-talk uses on-device speech recognition. Other providers can receive images and text, and Live or CLI voice can send audio. Dry-run only prevents input injection.
 
 **Will it take over my mouse?** Only in Drive mode, which you have to allow in Settings. Dry-run posts nothing, and Background acts inside the target app while your pointer stays put. Esc twice stops everything in every mode.
 
