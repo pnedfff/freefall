@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>zh_CN</string>
+    <key>CFBundleDisplayName</key>
+    <string>Freefall 随声</string>
+    <key>CFBundleName</key>
+    <string>Freefall 随声</string>
+    <key>CFBundleExecutable</key>
+    <string>FreefallVoice</string>
+    <key>CFBundleIdentifier</key>
+    <string>io.github.pnedfff.freefall.voice</string>
+    <key>CFBundleIconFile</key>
+    <string>Freefall.icns</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>0.2.0</string>
+    <key>CFBundleVersion</key>
+    <string>215</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>26.0</string>
+    <key>LSUIElement</key>
+    <true/>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSPrincipalClass</key>
+    <string>NSApplication</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>按下麦克风或快捷键后，随声才会听取你的指令。在本机转写，不保存录音。</string>
+    <key>NSSpeechRecognitionUsageDescription</key>
+    <string>在这台 Mac 上将普通话转成文字。你也可以只打字。</string>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>仅当你要求控制音乐或切换外观时，随声才会向对应应用发送固定的控制指令。</string>
+    <key>NSAccessibilityUsageDescription</key>
+    <string>按你的要求定位控件、读取选区、点击或输入。你可以随时说停。</string>
+    <key>NSScreenCaptureUsageDescription</key>
+    <string>在本机核对目标窗口，并按要求识别可见文字，不保存截图。</string>
+</dict>
+</plist>

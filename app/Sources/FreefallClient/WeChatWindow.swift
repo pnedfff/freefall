@@ -12,6 +12,13 @@ struct ChatWindow: Equatable {
     let frame: CGRect
     let layer: Int
     var protected = false
+    // Missing metadata is different from an explicit "do not share".
+    var sharingReported = true
+
+    static func knownSharing(_ value: Int?) -> Bool {
+        guard let value else { return false }
+        return value == 0 || value == 1 || value == 2
+    }
 
     static func visible(_ owner: pid_t) -> [ChatWindow] {
         let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
@@ -24,7 +31,7 @@ struct ChatWindow: Equatable {
                   width >= 50, height >= 30, (info[kCGWindowAlpha as String] as? Double ?? 1) > 0.2 else { return nil }
             let sharing = (info[kCGWindowSharingState as String] as? NSNumber)?.intValue
             return ChatWindow(pid: owner, id: id, frame: CGRect(x: x, y: y, width: width, height: height),
-                              layer: layer, protected: sharing == 0)
+                              layer: layer, protected: sharing == 0, sharingReported: knownSharing(sharing))
         }
     }
 

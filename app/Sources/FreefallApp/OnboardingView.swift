@@ -119,7 +119,7 @@ struct OnboardingView: View {
         case .sayHi:
             let action = state.talkKey == nil ? "点击菜单栏弹窗里的麦克风" : "按住下方快捷键"
             if LocalVision.isLocal(state.provider) {
-                return Copy(title: "试试语音指令", body: "打开目标应用，\(action)说“向下滚动”。先核对草稿，用预演检查动作。本机识屏一次只做一步。", pane: "", waiting: "")
+                return Copy(title: "试试语音指令", body: "打开目标应用，\(action)说“向下滚动”。松开后核对草稿。要连续说话，请在菜单栏点“开始说话”。", pane: "", waiting: "")
             }
             return Copy(title: "试试语音指令", body: "\(action)说“\(LocalVision.tryPhrase)”，核对草稿后按回车提交。", pane: "", waiting: "")
         }
@@ -182,7 +182,12 @@ struct OnboardingView: View {
                 if granted {
                     Button("继续") { next() }.buttonStyle(PrimaryButton())
                 } else {
-                    Button("打开系统设置") { PermissionsModel.open(c.pane) }.buttonStyle(PrimaryButton())
+                    if page == .accessibility {
+                        Button("请求授权") { ControlAccess().requestAccessibility() }.buttonStyle(PrimaryButton())
+                        Button("打开系统设置") { PermissionsModel.open(c.pane) }.buttonStyle(SecondaryButton())
+                    } else {
+                        Button("打开系统设置") { PermissionsModel.open(c.pane) }.buttonStyle(PrimaryButton())
+                    }
                     Button("暂不") { next() }.buttonStyle(SecondaryButton())
                 }
             }

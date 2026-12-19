@@ -19,7 +19,7 @@
 	<key>CFBundleShortVersionString</key>
 	<string>0.2.0</string>
 	<key>CFBundleVersion</key>
-	<string>208</string>
+	<string>213</string>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.productivity</string>
 	<key>LSMinimumSystemVersion</key>
@@ -33,9 +33,9 @@
 	<key>NSScreenCaptureUsageDescription</key>
 	<string>Freefall 在执行指令时录屏，用来定位屏幕上的文字；预演模式也会录屏。</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>只有在你按住说话键、点麦克风或打开实时模式时，Freefall 才使用麦克风。</string>
+	<string>按住说话或点麦克风听写；在「一起做」中开启语音后可连续说话、随时打断。云端实时模式单独开启。</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>Freefall 在这台 Mac 上把你说的普通话转成文字草稿（设备端识别），发送前可以修改。</string>
+	<string>在这台 Mac 上识别普通话。普通听写只填入草稿；「一起做」可在你说话时定位目标，并听取暂停和改口。</string>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>Freefall 在你要求时通过 Apple 事件操作 Mac 上的应用。</string>
 	<key>NSAccessibilityUsageDescription</key>

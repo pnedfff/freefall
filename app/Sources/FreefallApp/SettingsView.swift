@@ -22,6 +22,7 @@ struct SettingsView: View {
     }
 
     @ObservedObject var state: AppState
+    @StateObject private var permissions = PermissionsModel()
     @ViewState var pane: Pane? = .general
 
     var body: some View {
@@ -220,12 +221,14 @@ struct SettingsView: View {
             }
             Section(header: FormHeader("权限")) {
                 ScreenPermissionView(access: state.screenAccess)
-                permissionRow("辅助功能", AXIsProcessTrusted(), "Privacy_Accessibility")
-                permissionRow("输入监控", CGPreflightListenEventAccess(), "Privacy_ListenEvent")
-                permissionRow("麦克风", MicStreamer.permission == .authorized, "Privacy_Microphone")
-                permissionRow("语音识别", SFSpeechRecognizer.authorizationStatus() == .authorized, "Privacy_SpeechRecognition")
+                permissionRow("辅助功能", permissions.accessibility, "Privacy_Accessibility")
+                permissionRow("输入监控", permissions.inputMonitoring, "Privacy_ListenEvent")
+                permissionRow("麦克风", permissions.microphone, "Privacy_Microphone")
+                permissionRow("语音识别", permissions.speech, "Privacy_SpeechRecognition")
             }
         }
+        .onAppear { permissions.refresh() }
+        .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in permissions.refresh() }
     }
 
     func permissionRow(_ name: String, _ ok: Bool, _ pane: String) -> some View {
@@ -264,6 +267,13 @@ struct SettingsView: View {
         }
     }
 
+    private var buildLabel: String {
+        guard let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String else {
+            return "源码运行"
+        }
+        return "本机试用版（\(build)）"
+    }
+
     var about: some View {
         Form {
             Section {
@@ -271,7 +281,7 @@ struct SettingsView: View {
                     DropMark(size: 36)
                     VStack(alignment: .leading) {
                         Text("Freefall").font(T.title)
-                        Text("版本 \(Freefall.version) · 微信取表与 Codex 填表 · 预发布版（208）").font(T.callout).foregroundStyle(P.ink2)
+                        Text("版本 \(Freefall.version) · 一起做 · \(buildLabel)").font(T.callout).foregroundStyle(P.ink2)
                     }
                 }
             }

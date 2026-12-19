@@ -44,7 +44,8 @@ Tools:
 - say(text): show a short message on screen (for things the user must read).
 - task(op, text): op "delegate" hands long or multi-app jobs to the planner (it works while you keep talking; you get a note when it ends), "add" notes a task for later, "status" lists tasks, "stop" stops the delegated job.
 
-If a tool fails, fix it or tell the user in a few words. If the user corrects you, follow the correction. Spelled letters ("J E V") mean that exact word."""
+When the user cuts in, drop the unfinished plan. For a correction, keep their goal but look at the current app again. Never reuse a previous app's refs. For "暂停", "等一下", "别点", "停" or "stop", do not take another action until the user gives a new instruction.
+If a tool fails, fix it or tell the user in a few words. Spelled letters ("J E V") mean that exact word."""
 
 TOOLS = [
     ToolSpec(
@@ -87,6 +88,7 @@ TOOLS = [
 
 REF = re.compile(r'@(?:"([^"]+)"|\'([^\']+)\'|(t\d+)\b)')
 RAW_TOLERANCE_PX = 16
+STOP_CUES = {"等一下", "等等", "暂停", "暂停一下", "停下", "停一下", "停", "停止", "别点", "先别点", "取消", "stop", "pause", "wait"}
 
 
 @dataclass
@@ -163,6 +165,8 @@ class LiveAgent:
         self.trace: list[dict[str, Any]] = []
         self.metrics = LiveMetrics()
         self.refs: dict[str, Found] = {}
+        self.ref_serial = 0
+        self.ref_frame: Frame | None = None
         self.tasks: set[asyncio.Task] = set()
         self.loops: list[asyncio.Task] = []
         self.audio_q: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=500)
@@ -171,6 +175,8 @@ class LiveAgent:
         self.agent_text = ""
         self.user_text = ""
         self.closed = False
+        self.awaiting_user = False
+        self.stop_utterance = False
 
     # ---------------------------------------------------------------- lifecycle
     async def start(self) -> None:
@@ -185,14 +191,34 @@ class LiveAgent:
     async def close(self) -> None:
         self.closed = True
         self.cancel_tools()
-        for t in self.loops:
+        loops = [t for t in self.loops if t is not asyncio.current_task()]
+        for t in loops:
             t.cancel()
-        await asyncio.gather(*self.loops, return_exceptions=True)
+        await asyncio.gather(*loops, *self.tasks, return_exceptions=True)
         await self.backend.close()
 
     def cancel_tools(self) -> None:
+        self.awaiting_user = True
+        self.refs.clear()
+        self.ref_frame = None
+        self.agent_text = ""
         for t in list(self.tasks):
-            t.cancel()
+            # task(stop) is itself a tool. It must finish stopping the planner.
+            if t is not asyncio.current_task():
+                t.cancel()
+
+    def check_active(self) -> None:
+        # Native lookups can still return after their caller was cancelled.
+        if self.closed or asyncio.current_task().cancelling():
+            raise asyncio.CancelledError
+
+    @property
+    def working(self) -> bool:
+        return any(not t.done() for t in self.tasks)
+
+    async def interrupt(self) -> None:
+        await self.s.stop()
+        await self.s.emit("live.activity", who="agent", active=False, interrupted=True)
 
     def feed_audio(self, pcm: bytes) -> None:
         """Client mic PCM16 24 kHz. Never blocks the receive loop."""
@@ -274,19 +300,31 @@ class LiveAgent:
             except Exception as exc:
                 self.metrics.errors.append(f"{type(exc).__name__}: {exc}"[:200])
             if ev.kind == "closed":
-                await self.s.emit("live.state", on=False, provider=self.backend.name, error="live session closed")
+                if self.s.live is self:
+                    await self.s.live_stop(error="live session closed")
                 return
 
     async def _on_event(self, ev: LiveEvent) -> None:
         s = self.s
+        if self.closed or (self.awaiting_user and ev.kind in {"tool_call", "audio_out", "transcript_out"}):
+            return
         if ev.kind == "tool_call":
             t = asyncio.create_task(self._tool(ev))
             self.tasks.add(t)
             t.add_done_callback(self.tasks.discard)
         elif ev.kind == "transcript_in":
             self.user_text = (self.user_text + ev.text) if not ev.final else ev.text
+            cue = self.user_text.strip(" ，,。.!！?？").lower()
+            if cue in STOP_CUES and not self.stop_utterance:
+                self.stop_utterance = True
+                await self.interrupt()
+            elif cue and not self.stop_utterance:
+                self.awaiting_user = False
             self.trace.append({"t": round(s.clock.now(), 3), "user": self.user_text[-200:]})
             await s.emit("live.transcript", role="user", text=self.user_text[-400:], final=ev.final)
+            if ev.final:
+                self.stop_utterance = False
+                self.user_text = ""
         elif ev.kind == "transcript_out":
             self.agent_text += ev.text
             await s.emit("live.transcript", role="agent", text=self.agent_text[-400:], final=False)
@@ -297,10 +335,14 @@ class LiveAgent:
             self.trace.append({"t": round(s.clock.now(), 3), "vad": "start" if ev.active else "end"})
             if ev.active:
                 self.user_text = ""
+                self.stop_utterance = False
+                self.awaiting_user = False
+                if self.working:
+                    await self.interrupt()
             await s.emit("live.activity", who="user", active=ev.active)
         elif ev.kind == "interrupted":
             self.metrics.interrupts += 1
-            await s.emit("live.activity", who="agent", active=False, interrupted=True)
+            await self.interrupt()
         elif ev.kind == "turn_complete":
             if self.agent_text.strip():
                 self.trace.append({"t": round(s.clock.now(), 3), "agent": self.agent_text[-200:]})
@@ -318,14 +360,12 @@ class LiveAgent:
         handler = {"act": self.tool_act, "find": self.tool_find, "check": self.tool_check, "say": self.tool_say, "task": self.tool_task}.get(ev.name)
         try:
             result = await handler(**ev.args) if handler else {"ok": False, "error": f"unknown tool {ev.name}"}
-        except asyncio.CancelledError:
-            result = {"ok": False, "error": "stopped by the user"}
-            await self._reply(ev, result)
-            raise
         except TypeError as exc:
             result = {"ok": False, "error": f"bad arguments: {exc}"[:200]}
         except Exception as exc:
             result = {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:200]}
+        # A cancelled tool result can cause a backend to start another response.
+        self.check_active()
         done = self.s.clock.now()
         self.last_tool_t = done
         self.metrics.tool_calls.append({"t": t0, "done_t": done, "name": ev.name, "args": ev.args, "ok": bool(result.get("ok", True))})
@@ -338,13 +378,28 @@ class LiveAgent:
         except Exception as exc:
             self.metrics.errors.append(f"tool reply: {exc}"[:200])
 
+    def _refresh_refs(self) -> None:
+        frame = self.s.ring.newest()
+        if frame is self.ref_frame:
+            return
+        if not frame or not self.ref_frame or frame.jpeg != self.ref_frame.jpeg or (
+            frame.meta.get("display") != self.ref_frame.meta.get("display")
+        ):
+            self.refs.clear()
+        self.ref_frame = frame
+
     def _ref(self, found: Found) -> str:
-        key = f"t{len(self.refs) + 1}"
+        self.check_active()
+        self._refresh_refs()
+        self.ref_serial += 1
+        key = f"t{self.ref_serial}"
         self.refs[key] = found
         return key
 
     async def tool_find(self, target: str = "") -> dict:
+        await self.s.fresh()
         f = await self.resolver.find(target, wait_s=0.6)
+        self.check_active()
         if f is None:
             return {"ok": True, "found": False, "target": target}
         await self.s.emit("ink.draw", shape="circle", params={"x": f.x - 14, "y": f.y - 14, "w": 28, "h": 28}, color="#4285ff", ttl_ms=900)
@@ -352,6 +407,7 @@ class LiveAgent:
 
     async def _resolve_line(self, line: str) -> tuple[str | None, str | None]:
         """Replace @"target" / @tN with coordinates. Returns (line, error)."""
+        self._refresh_refs()
         m = REF.search(line)
         if m:
             desc = m.group(1) or m.group(2)
@@ -386,7 +442,10 @@ class LiveAgent:
         done: list[str] = []
         async with self.act_lock:
             for line in lines[:12]:
+                self.check_active()
+                await self.s.fresh()
                 resolved, err = await self._resolve_line(line.strip())
+                self.check_active()
                 if err:
                     return {"ok": False, "done": done, "error": err}
                 out = await self.s.live_act([resolved])

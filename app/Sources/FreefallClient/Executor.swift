@@ -152,6 +152,11 @@ public final class Executor {
     // MARK: - Execute
 
     public func execute(_ cmd: Command, mapping: Mapping?) -> ExecOutcome {
+        execute(cmd, mapping: mapping, whileCurrent: { true })
+    }
+
+    /// A live turn can be superseded while AX is still locating a control.
+    func execute(_ cmd: Command, mapping: Mapping?, whileCurrent: () -> Bool) -> ExecOutcome {
         var planHeld = held
         let planned: [OSEvent]
         do {
@@ -191,7 +196,7 @@ public final class Executor {
             }
             return ExecOutcome(ok: true, via: planned.isEmpty ? "noop" : "hid-events", postedAt: t, planned: planned, cursor: cursor)
         case .background:
-            return background(cmd, planned: planned, planHeld: planHeld, cursor: cursor)
+            return background(cmd, planned: planned, planHeld: planHeld, cursor: cursor, whileCurrent: whileCurrent)
         }
     }
 
@@ -216,7 +221,7 @@ public final class Executor {
         }
     }
 
-    func background(_ cmd: Command, planned: [OSEvent], planHeld: HeldState, cursor: CGPoint?) -> ExecOutcome {
+    func background(_ cmd: Command, planned: [OSEvent], planHeld: HeldState, cursor: CGPoint?, whileCurrent: () -> Bool) -> ExecOutcome {
         func fail(_ why: String) -> ExecOutcome { ExecOutcome(ok: false, error: why, via: "none", planned: planned, cursor: cursor) }
 
         switch cmd {
@@ -245,7 +250,7 @@ public final class Executor {
         switch preferAX ? cmd : .wait(ms: 0) {
         case .click(_, _, let button, let count) where button == .left && count == 1:
             if let p = cursor, let hit = app.elementOrDeepest(at: p) {
-                if let out = axClick(hit, planned: planned, cursor: p) { return out }
+                if let out = axClick(hit, planned: planned, cursor: p, whileCurrent: whileCurrent) { return out }
             }
         case .type(let text):
             if let out = axType(text, app: app, planned: planned) { return out }
@@ -256,6 +261,7 @@ public final class Executor {
         }
 
         // Fallback: events to the process; the real pointer stays put.
+        guard whileCurrent() else { return fail("interrupted") }
         let t = clock.now()
         do {
             try postAll(planned, to: .process(pid))
@@ -268,13 +274,13 @@ public final class Executor {
     }
 
     /// Press a button-like element, or focus a text element.
-    func axClick(_ hit: AXNode, planned: [OSEvent], cursor: CGPoint) -> ExecOutcome? {
+    func axClick(_ hit: AXNode, planned: [OSEvent], cursor: CGPoint, whileCurrent: () -> Bool) -> ExecOutcome? {
         var node: AXNode? = hit
         for _ in 0..<4 {
             guard let n = node else { break }
             if n.isText {
                 let t = clock.now()
-                guard n.set(kAXFocusedAttribute, kCFBooleanTrue) else { return nil }
+                guard whileCurrent(), n.set(kAXFocusedAttribute, kCFBooleanTrue) else { return nil }
                 lastFocused = n
                 var obs = n.summary
                 obs["focused"] = String(AXNode.application(pid: n.pid).focused.map { CFEqual($0.element, n.element) } ?? false)
@@ -282,12 +288,38 @@ public final class Executor {
             }
             if AXNode.pressRoles.contains(n.role), n.actions.contains(kAXPressAction) {
                 let t = clock.now()
-                guard n.perform(kAXPressAction) else { return nil }
+                guard whileCurrent(), n.perform(kAXPressAction) else { return nil }
                 return ExecOutcome(ok: true, via: "ax-press", postedAt: t, observed: n.summary, planned: planned, cursor: cursor)
             }
             node = n.parent
         }
         return nil
+    }
+
+    /// In a continuous session the user approved one particular field.
+    /// Never retry an unverified AX write with keystrokes or a whole-field
+    /// replacement: focus may already be elsewhere, or the write may have landed.
+    func insertConfirmed(_ text: String, in field: AXNode, pid: pid_t, whileCurrent: () -> Bool) -> ExecOutcome {
+        let rejected = ExecOutcome(ok: false, error: "input_target_changed", via: "none")
+        guard mode == .background, field.pid == pid, field.isText, !field.isSecure, pid != ownPID,
+              !text.isEmpty, text.count <= CommandParser.maxTypeChars,
+              text.rangeOfCharacter(from: .controlCharacters) == nil, let before = field.value else { return rejected }
+        let attribute: String
+        if field.isSettable(kAXSelectedTextAttribute) {
+            attribute = kAXSelectedTextAttribute
+        } else if before.isEmpty && field.isSettable(kAXValueAttribute) {
+            attribute = kAXValueAttribute
+        } else {
+            return ExecOutcome(ok: false, error: "field_not_writable", via: "none")
+        }
+        guard let focus = AXNode.application(pid: pid).focused, CFEqual(field.element, focus.element),
+              !focus.isSecure, whileCurrent() else { return rejected }
+        let time = clock.now()
+        guard field.set(attribute, text as CFString), !field.isSecure,
+              let after = field.value, after != before, after.contains(text) else {
+            return ExecOutcome(ok: false, error: "unverified_input", via: "ax-insert", postedAt: time)
+        }
+        return ExecOutcome(ok: true, via: "ax-insert", postedAt: time)
     }
 
     /// Insert text into the focused text element of the app.

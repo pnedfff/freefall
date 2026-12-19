@@ -8,6 +8,7 @@ import SwiftUI
 // utility around it (popover, onboarding, settings, history).
 //
 //   Freefall.app                      normal launch
+//   Freefall --request-accessibility  post-update setup only; never start a command
 //   FreefallApp --shot popover|onboarding|settings|history [--theme light|dark] [--frame-file PATH]
 //                                     render one window with sample data for screenshots
 //                                     (no brain connection, no microphone, no prompts)
@@ -18,6 +19,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     let popover = NSPopover()
     var windows: [String: NSWindow] = [:]
     var formModel: CodexFormModel?
+    /// The 「一起做」 session window; closing it ends the session.
+    var togetherPanel: TogetherPanel?
     var hotkey: Hotkey?
     var labelObserver: Any?
     /// The app that was in front when the popover opened. Sending from the
@@ -40,6 +43,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         popover.contentViewController = NSHostingController(rootView: PopoverView(
             state: state, openSettings: { [weak self] in self?.show("settings") }, openHistory: { [weak self] in self?.show("history") },
             openPractice: { [weak self] in self?.show("practice") },
+            openTogether: { [weak self] in self?.openTogether($0) },
             submit: { [weak self] in self?.submit($0) }))
 
         state.overlay.model.visible = state.showBuddy
@@ -65,12 +69,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
             let draft = self.state.draft
             self.showForm(WeChatForm(draft) == nil ? "" : draft, paste: true)
         }
+        state.closeTogetherWindow = { [weak self] in self?.closeTogether() }
+        if LocalVision.isLocal(state.provider) { ControlAccess().reportTrust() }
         // Nothing connects or captures the screen until the user asks for something.
-        if !state.onboarded { show("onboarding") }
+        if !state.onboarded {
+            show("onboarding")
+        } else if CommandLine.arguments.contains("--request-accessibility"), LocalVision.isLocal(state.provider),
+                  !AXPermission.trusted, let controller = state.startTogether() {
+            presentTogether(controller)
+            controller.setupAccessibility()
+        }
     }
 
     func applicationWillTerminate(_ n: Notification) {
         formModel?.clear()
+        state.endTogether()
         state.cancelListening()
         state.session?.close()
         state.brain.stop()  // only stops a brain this app started
@@ -135,6 +148,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         }
     }
 
+    private func presentTogether(_ controller: TogetherController) {
+        if togetherPanel == nil {
+            let panel = TogetherPanel(controller: controller)
+            panel.delegate = self
+            togetherPanel = panel
+        }
+        togetherPanel?.orderFrontRegardless()
+    }
+
+    /// Only the explicit “开始说话” button requests the mic. A typed
+    /// request uses the same session, without recording anything.
+    func openTogether(_ first: String?) {
+        let existing = togetherPanel != nil
+        guard let controller = state.startTogether() else { return }
+        let target = returnTo?.processIdentifier
+        handBack()
+        popover.performClose(nil)
+        presentTogether(controller)
+        guard !existing else { return }
+        if let first {
+            controller.draft = first
+            // Let AppKit give focus back before a request like "输入…" binds to a field.
+            if let target, NSWorkspace.shared.frontmostApplication?.processIdentifier != target {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak controller] in
+                    guard let controller, controller.draft == first else { return }
+                    guard NSWorkspace.shared.frontmostApplication?.processIdentifier == target else {
+                        controller.runner.send(.refused("前台应用变了。请核对目标后重新提交。"))
+                        return
+                    }
+                    controller.submit()
+                }
+            } else {
+                controller.submit()
+            }
+        } else {
+            controller.toggleMicrophone()
+        }
+    }
+
+    /// The session is over (ended by voice, by another mode, or at quit): take its window away.
+    func closeTogether() {
+        guard let panel = togetherPanel else { return }
+        togetherPanel = nil
+        panel.close()
+    }
+
     func popoverDidClose(_ n: Notification) {
         if openedByKey { handBack() }  // dismissed without sending
         returnTo = nil
@@ -192,6 +251,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     }
 
     func windowWillClose(_ notification: Notification) {
+        if let panel = togetherPanel, (notification.object as? NSWindow) === panel {
+            // Closed by hand: the session ends with its window.
+            togetherPanel = nil
+            state.endTogether()
+            return
+        }
         guard let window = notification.object as? NSWindow, window === windows["form"] else { return }
         formModel?.clear()
         formModel = nil

@@ -1,0 +1,5 @@
+root ::= "无" | line (";" line){0,5}
+line ::= [\u4e00-\u9fa5a-zA-Z0-9]{1,10} ":" term (op term){0,8}
+op ::= "+" | "-" | "/" | "*"
+term ::= number | "(" number (op number){1,6} ")"
+number ::= [0-9]{1,10} ("." [0-9]{1,5})?

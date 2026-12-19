@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import re
 import time
+import unicodedata
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
@@ -94,8 +95,34 @@ def score_candidate(target_words: list[str], roles: set[str] | None, c: dict) ->
     return min(s, 1.0)
 
 
+def _chinese_label(target: str, candidates: list[dict]) -> tuple[dict, float] | None:
+    """Keep the full label: tokenizing ‘订单 A’ as just ‘a’ can pick the wrong control."""
+    def clean(raw):
+        return "".join(unicodedata.normalize("NFKC", str(raw or "")).casefold().split()).strip('“”「」"')
+
+    label = clean(target)
+    roles = None
+    for suffix, group in (("按钮", BUTTON_ROLES), ("输入框", TEXT_ROLES), ("搜索框", TEXT_ROLES), ("链接", {"AXLink"})):
+        if label.endswith(suffix):
+            label = clean(label.removesuffix(suffix)) or ("搜索" if suffix == "搜索框" else "")
+            roles = group
+            break
+    if not label:
+        return None
+    matches = []
+    for c in candidates:
+        if c.get("w", 0) <= 0 or c.get("h", 0) <= 0 or (roles and c.get("role") not in roles):
+            continue
+        keys = ("title", "label", "placeholder") if c.get("role") != "AXStaticText" else ("title", "label", "value")
+        if any(clean(c.get(key)) == label for key in keys):
+            matches.append(c)
+    return (matches[0], 1.0) if len(matches) == 1 else None
+
+
 def match_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tuple[dict, float] | None:
     """Best AX candidate for a description, with ordinals ("second result")."""
+    if re.search(r"[\u3400-\u9fff]", target):
+        return _chinese_label(target, candidates)
     toks = words(target)
     ordinal = next((ORDINALS[t] for t in toks if t in ORDINALS), None)
     roles: set[str] | None = None

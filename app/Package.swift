@@ -23,16 +23,20 @@ let package = Package(
         .library(name: "FreefallCore", targets: ["FreefallCore"]),
         .library(name: "FreefallClient", targets: ["FreefallClient"]),
         .executable(name: "FreefallApp", targets: ["FreefallApp"]),
+        .executable(name: "FreefallPractice", targets: ["FreefallPractice"]),
+        .executable(name: "FreefallVoice", targets: ["FreefallVoice"]),
         .executable(name: "freefall-client", targets: ["freefall-client"]),
         .executable(name: "FixtureApp", targets: ["FixtureApp"]),
     ],
     targets: [
         // Pure Foundation: protocol, parser, mapping, event planning, kill switch.
         .target(name: "FreefallCore", swiftSettings: v5),
+        // Shared controls and session runner. No live observation, capture or execution.
+        .target(name: "FreefallKit", dependencies: ["FreefallCore"], swiftSettings: v5),
         // macOS frameworks: capture, audio, executor, input tap, overlay, session.
         .target(
             name: "FreefallClient",
-            dependencies: ["FreefallCore"],
+            dependencies: ["FreefallCore", "FreefallKit"],
             swiftSettings: v5,
             linkerSettings: [
                 .linkedFramework("ScreenCaptureKit"),
@@ -44,12 +48,23 @@ let package = Package(
         ),
         .executableTarget(
             name: "FreefallApp",
-            dependencies: ["FreefallCore", "FreefallClient"],
+            dependencies: ["FreefallCore", "FreefallClient", "FreefallKit"],
             swiftSettings: v5,
             linkerSettings: [.linkedFramework("Carbon"), .linkedFramework("Security")]
         ),
+        .executableTarget(name: "FreefallPractice", dependencies: ["FreefallCore", "FreefallKit"], swiftSettings: v5),
+        .executableTarget(
+            name: "FreefallVoice",
+            dependencies: ["FreefallCore", "FreefallKit", "FreefallClient"],
+            resources: [.copy("Prompts")],
+            swiftSettings: v5,
+            linkerSettings: [.linkedFramework("Speech"), .linkedFramework("Carbon")]
+        ),
+        .testTarget(name: "FreefallVoiceTests", dependencies: ["FreefallVoice", "FreefallCore", "FreefallClient"],
+                    swiftSettings: testSwift, linkerSettings: testLink),
         .executableTarget(name: "freefall-client", dependencies: ["FreefallCore", "FreefallClient"], swiftSettings: v5),
         .executableTarget(name: "FixtureApp", swiftSettings: v5),
+        .testTarget(name: "FreefallPracticeTests", dependencies: ["FreefallPractice", "FreefallCore"], swiftSettings: testSwift, linkerSettings: testLink),
         .testTarget(name: "FreefallCoreTests", dependencies: ["FreefallCore"], swiftSettings: testSwift, linkerSettings: testLink),
         .testTarget(
             name: "FreefallClientTests", dependencies: ["FreefallCore", "FreefallClient"],

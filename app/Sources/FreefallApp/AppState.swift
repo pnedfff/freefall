@@ -120,6 +120,12 @@ final class AppState: ObservableObject {
     var pasteCodexTable: () -> Void = {}
     @Published var formIsOpen = false
     var canOpenForm: Bool { formIsOpen || (!retryBusy && session == nil) }
+    /// The open 「一起做」 session, if any. While it is open it has the
+    /// microphone to itself and no other request starts.
+    @Published var together: TogetherController?
+    static let togetherBusy = "「一起做」会话进行中。请在它的浮窗里说或输入，或先结束会话。"
+    /// Closes the session's window (set by the app delegate).
+    var closeTogetherWindow: () -> Void = {}
     var connectTicket = 0
     /// Brain task ids restart at 1 in every session; history keeps sessions apart with this prefix.
     var sessionTag = ""
@@ -183,7 +189,7 @@ final class AppState: ObservableObject {
     var recent: [TaskRecord] { Array(tasks.lazy.filter { $0.state == "done" || $0.state == "stopped" }.prefix(3)) }
 
     var retryBusy: Bool {
-        formIsOpen || retrySourceID != nil || live || listening || dictation.phase != .idle || demo == .running ||
+        together != nil || formIsOpen || retrySourceID != nil || live || listening || dictation.phase != .idle || demo == .running ||
             status == .connecting || !pendingText.isEmpty || tasks.contains { $0.state == "active" || $0.state == "queued" }
     }
 
@@ -302,6 +308,7 @@ final class AppState: ObservableObject {
     /// A key or the model changed: the brain we started must not keep the old
     /// ones. It is stopped here and started again by the next request.
     func brainSettingsChanged() {
+        endTogether()
         resetSession()
         brainOps.async { [self] in brain.stop() }
     }
@@ -442,6 +449,7 @@ final class AppState: ObservableObject {
 
     func ask(_ text: String) {
         guard !formIsOpen else { voiceNote = "请先关闭填表窗口，再使用识屏。"; return }
+        guard together == nil else { voiceNote = Self.togetherBusy; return }
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty, LocalVision.draftIssue(t, provider: provider) == nil else { return }
         cancelListening()
@@ -470,6 +478,7 @@ final class AppState: ObservableObject {
     /// Always dry-run. With 本机识屏 only the practice window is visible to the reader.
     func runDemo() {
         guard !formIsOpen else { demo = .failed("请先关闭填表窗口，再使用识屏。"); return }
+        guard together == nil else { demo = .failed(Self.togetherBusy); return }
         if let missing = missingKey {
             demo = .failed(missing + "也可以返回上一步改用本机识屏或演示模型。")
             return
@@ -510,6 +519,7 @@ final class AppState: ObservableObject {
     /// Cloud models only: 本机识屏 never starts it.
     func setLive(_ on: Bool) {
         if on && formIsOpen { voiceNote = "请先关闭填表窗口，再开启实时模式。"; return }
+        if on && together != nil { voiceNote = Self.togetherBusy; return }
         if on == live { return }
         if !on { endLive(notify: true); return }
         guard LocalVision.allowsLive(provider: provider) else {
@@ -550,6 +560,8 @@ final class AppState: ObservableObject {
     /// it. No session is opened and nothing is streamed to the brain. In Live
     /// mode the mic is already open.
     func startListening() {
+        // With 「一起做」 open the talk key and the microphone button are its microphone switch.
+        if let together { together.toggleMicrophone(); return }
         guard !live else { return }
         voiceNote = nil
         dictate(.press(SpeechCapture.access()))
@@ -751,6 +763,7 @@ enum KeychainStore {
 /// Permission checks; none of these prompt.
 final class PermissionsModel: ObservableObject {
     @Published var accessibility = AXIsProcessTrusted()
+    @Published var inputMonitoring = CGPreflightListenEventAccess()
     @Published var microphone = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
     @Published var speech = SFSpeechRecognizer.authorizationStatus() == .authorized
     /// Push to talk needs both.
@@ -758,6 +771,7 @@ final class PermissionsModel: ObservableObject {
 
     func refresh() {
         accessibility = AXIsProcessTrusted()
+        inputMonitoring = CGPreflightListenEventAccess()
         microphone = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
         speech = SFSpeechRecognizer.authorizationStatus() == .authorized
     }

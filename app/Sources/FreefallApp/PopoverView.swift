@@ -8,6 +8,12 @@ struct PopoverView: View {
     var openSettings: () -> Void = {}
     var openHistory: () -> Void = {}
     var openPractice: () -> Void = {}
+    /// Nil means a deliberate microphone press. Text never opens the mic.
+    var openTogether: (String?) -> Void = { _ in }
+    @ViewState var request = ""
+    @ViewState var single = false
+    @ViewState private var exploring = true
+    @ViewState private var guideTopic = TogetherGuide.tab
     /// Return or 发送. The app delegate hands the focus back first when the talk key opened the popover.
     var submit: ((String) -> Void)? = nil
     @FocusState var askFocused: Bool
@@ -29,12 +35,41 @@ struct PopoverView: View {
         .frame(width: 360)
         .background(P.surface.opacity(Theme.Accessibility.reduceTransparency ? 1 : 0))
         .onAppear(perform: focusDraft)
-        .onChange(of: state.draftFocus) { _, _ in editingRetry = nil; focusDraft() }
-        .onChange(of: state.provider) { _, _ in editingRetry = nil }
+        .onChange(of: state.draftFocus) { _, _ in editingRetry = nil; single = true; focusDraft() }
+        .onChange(of: state.provider) { _, _ in editingRetry = nil; single = false }
         .onChange(of: editingRetry?.id) { _, id in if id == nil { focusDraft() } }
     }
 
+    var collaborative: Bool {
+        LocalVision.isLocal(state.provider) && !single && !state.formIsOpen && !state.listening
+            && state.current == nil && state.retrySourceID == nil && state.status != .connecting
+    }
+
     @ViewBuilder var composer: some View {
+        if state.together != nil {
+            Button("回到一起做") { openTogether(nil) }.buttonStyle(PrimaryButton()).padding(.bottom, 14)
+        } else if collaborative {
+            togetherEntry.padding(.horizontal, 14).padding(.bottom, 14)
+        } else {
+            singleComposer
+        }
+        if let t = state.current {
+            Divider().overlay(P.hairline)
+            now(t).padding(14)
+        }
+        if collaborative && state.together == nil {
+            Divider().overlay(P.hairline)
+            starter.padding(.horizontal, 14).padding(.vertical, 11)
+        }
+        if !collaborative || !state.recent.isEmpty {
+            Divider().overlay(P.hairline)
+            recent.padding(14)
+        }
+        Divider().overlay(P.hairline)
+        footer.padding(.horizontal, 14).padding(.vertical, 9)
+    }
+
+    @ViewBuilder var singleComposer: some View {
         askField.padding(.horizontal, 14)
         if state.formIsOpen {
             Text("填表窗口已打开。关闭后可继续识屏。").font(T.callout).foregroundStyle(P.ink2)
@@ -49,14 +84,6 @@ struct PopoverView: View {
             voiceHint.padding(.horizontal, 14).padding(.top, 7)
         }
         mode.padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 12)
-        if let t = state.current {
-            Divider().overlay(P.hairline)
-            now(t).padding(14)
-        }
-        Divider().overlay(P.hairline)
-        recent.padding(14)
-        Divider().overlay(P.hairline)
-        footer.padding(.horizontal, 14).padding(.vertical, 9)
     }
 
     /// After the popover's window is key, so the draft can be edited and sent right away.
@@ -99,6 +126,7 @@ struct PopoverView: View {
         HStack(spacing: 8) {
             DropMark(size: 16)
             Text("Freefall").font(T.headline).foregroundStyle(P.ink)
+            if collaborative { Text("一起做").font(T.label).foregroundStyle(P.canopyDeep) }
             Spacer()
             HStack(spacing: 5) {
                 Circle().fill(statusText.1).frame(width: 6, height: 6)
@@ -115,7 +143,50 @@ struct PopoverView: View {
 
     var draftEmpty: Bool { state.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
-    var canSend: Bool { !state.formIsOpen && !draftEmpty && draftIssue == nil && state.retrySourceID == nil }
+    var canSend: Bool {
+        !state.formIsOpen && state.together == nil && !draftEmpty && draftIssue == nil && state.retrySourceID == nil
+    }
+
+    var instruction: String { request.trimmingCharacters(in: .whitespacesAndNewlines) }
+    var asksForForm: Bool { WeChatForm(instruction) != nil || instruction.contains("填表") || instruction.contains("填写表格") }
+
+    func startRequest() {
+        guard !instruction.isEmpty, state.canStartTogether else { return }
+        if asksForForm {
+            state.openCodexForm(instruction)
+        } else {
+            openTogether(instruction)
+        }
+        request = ""
+    }
+
+    var togetherEntry: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 10) {
+                TextField("想让我帮你做什么？", text: $request, axis: .vertical)
+                    .lineLimit(1...3).textFieldStyle(.plain).font(T.body)
+                    .foregroundStyle(P.ink).focused($askFocused)
+                    .onSubmit(startRequest)
+                    .accessibilityLabel("一起做指令")
+                if instruction.isEmpty {
+                    Button { openTogether(nil) } label: {
+                        Label("开始说话", systemImage: "waveform")
+                    }
+                    .buttonStyle(PrimaryButton()).fixedSize()
+                    .help("开始「一起做」并打开麦克风，普通话仅在这台 Mac 上识别")
+                } else {
+                    Button(asksForForm ? "取表" : TogetherGuide.isQuestion(instruction) ? "查看" : "开始", action: startRequest)
+                        .buttonStyle(PrimaryButton()).fixedSize()
+                }
+            }
+            .disabled(!state.canStartTogether)
+            .padding(.leading, 12).padding(.trailing, 7).padding(.vertical, 7)
+            .background(P.surfaceSunken, in: RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).stroke(askFocused ? P.canopy.opacity(0.6) : P.hairline))
+            Text(asksForForm ? "先在本机核对表格，确认后才会分享。" : "切换和滚动直接执行。点击或输入前会先问你。")
+                .font(T.callout).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)
+        }
+    }
 
     var draftIssue: String? { LocalVision.draftIssue(state.draft, provider: state.provider) }
 
@@ -277,6 +348,27 @@ struct PopoverView: View {
         .accessibilityValue("\(s.status.rawValue)，\(String(format: "%.1f", s.totalMs / 1000)) 秒")
     }
 
+    private var starter: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Button { exploring.toggle() } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "lightbulb").foregroundStyle(P.canopyDeep)
+                    Text("试一试").font(T.headline).foregroundStyle(P.ink)
+                    Spacer()
+                    Text(exploring ? "填入后可修改" : "查看示例").font(T.callout).foregroundStyle(P.ink2)
+                    Image(systemName: exploring ? "chevron.up" : "chevron.down")
+                        .font(T.caption).foregroundStyle(P.ink2)
+                }
+                .frame(minHeight: 22).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(exploring ? "收起示例" : "展开示例")
+            if exploring {
+                TogetherGuideView(draft: $request, topic: $guideTopic) { focusDraft() }
+            }
+        }
+    }
+
     var recent: some View {
         VStack(alignment: .leading, spacing: 6) {
             if state.recent.isEmpty && LocalVision.isLocal(state.provider) {
@@ -321,14 +413,16 @@ struct PopoverView: View {
     }
 
     var footer: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 10) {
             Button("历史", action: openHistory).buttonStyle(LinkButton())
             if LocalVision.isLocal(state.provider) {
                 if state.onboarded {
                     Button("识屏练习", action: openPractice).buttonStyle(LinkButton())
                         .disabled(state.formIsOpen || state.session != nil || state.status == .connecting)
                 }
-                Text("本机识屏").font(T.caption).foregroundStyle(P.ink3).lineLimit(1)
+                Button(single ? "一起做" : "单步工具") { single.toggle(); focusDraft() }
+                    .buttonStyle(LinkButton()).disabled(state.retryBusy || state.session != nil)
+                    .help(single ? "回到连续会话入口" : "使用原来的单步预演、后台和前台口令")
             }
             Spacer(minLength: 0)
             if !state.formIsOpen {
@@ -336,8 +430,8 @@ struct PopoverView: View {
                     .buttonStyle(LinkButton(color: P.canopyDeep)).fixedSize().disabled(!state.canOpenForm)
                     .help("复制一份 Excel 或 Word 文件后，点这里查看待填字段。不会读取剪贴板文字。")
             }
-            if !formSuggested {
-                Button(state.formIsOpen ? "返回填表" : "交给 Codex") { state.openCodexForm(state.draft) }
+            if collaborative || !formSuggested {
+                Button(state.formIsOpen ? "返回填表" : "交给 Codex") { state.openCodexForm(collaborative ? request : state.draft) }
                     .buttonStyle(LinkButton()).fixedSize().disabled(!state.canOpenForm)
                     .help("选择表格和资料，确认后再发送给 Codex")
             }

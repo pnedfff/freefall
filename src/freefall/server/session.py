@@ -454,11 +454,16 @@ class Session:
         await self.emit("live.state", on=True, provider=backend.name, fps=backend.max_fps, audio_rate=24000)
         await self.label("Listening")
 
-    async def live_stop(self):
+    async def live_stop(self, *, error=None):
         agent, self.live = self.live, None
         if agent is not None:
+            if agent.working:
+                agent.closed = True
+                agent.cancel_tools()
+                await self.stop()
             await agent.close()
-            await self.emit("live.state", on=False, provider=agent.backend.name)
+            detail = {"error": error} if error else {}
+            await self.emit("live.state", on=False, provider=agent.backend.name, **detail)
 
     async def ax_query(self):
         """Actionable elements of the session's target app (only that app when
@@ -500,7 +505,8 @@ class Session:
         try:
             return await self.brain().raw(lines)
         finally:
-            await self.label("Listening")
+            if not asyncio.current_task().cancelling():
+                await self.label("Listening")
 
     async def stop(self, notify=True):
         self.stopping = True

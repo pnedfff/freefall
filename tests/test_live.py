@@ -10,7 +10,7 @@ from PIL import Image
 from freefall.config import Config
 from freefall.live import make_backend, match_ax
 from freefall.live.agent import voiced
-from freefall.live.base import Usage, resample_pcm16
+from freefall.live.base import LiveEvent, Usage, resample_pcm16
 from freefall.live.fake import FakeLiveBackend
 from freefall.live.gemini import GeminiLiveBackend, usage_from
 from freefall.live.openai import OpenAIRealtimeBackend
@@ -52,6 +52,21 @@ def test_match_ax_targets_and_ordinals():
     assert get("the second result in the list") == "result-2"
     assert get("last result") == "result-3"
     assert get("send button") is None
+
+
+def test_live_chinese_labels_preserve_role_and_mixed_script():
+    items = [
+        dict(role="AXButton", title="发送", w=20, h=15),
+        dict(role="AXSearchField", placeholder="搜索", w=90, h=15),
+        dict(role="AXButton", title="搜索", w=20, h=15),
+        dict(role="AXButton", title="项目A", w=20, h=15),
+        dict(role="AXButton", title="订单A", w=20, h=15),
+    ]
+    assert match_ax("「搜索」按钮", items)[0] is items[2]
+    assert match_ax("搜索框", items)[0] is items[1]
+    assert match_ax("搜索", items) is None
+    assert match_ax("订单 Ａ", items)[0] is items[4]
+    assert match_ax("退货A", items) is None
 
 
 def test_voiced_and_resample():
@@ -272,3 +287,156 @@ def test_make_backend_specs():
         assert "unknown live provider" in str(exc)
     else:
         raise AssertionError
+
+
+def test_voice_cut_in_retires_pending_confirmation_and_queued_work():
+    """A stopped response must not click even if approval arrives after the cut-in."""
+    async def run(event):
+        s, _ = local_session()
+        issued, confirmations, waiting = [], [], asyncio.Event()
+
+        class Wire:
+            async def send(self, payload):
+                message = json.loads(payload)
+                if message["type"] == "confirm.request":
+                    confirmations.append(message["data"]["confirm_id"])
+                    waiting.set()
+                elif message["type"] == "computer.commands":
+                    issued.extend(message["data"]["cmds"])
+
+        s.ws, s.local = Wire(), False
+        s.mode, s.modes, s.target_app = "background", {"background"}, "FixtureApp"
+        await s.live_start()
+        a = s.live
+        old = (await a.tool_find("Search button"))["ref"]
+        try:
+            for key in ("one", "two"):
+                await a._on_event(LiveEvent("tool_call", call_id=key, name="act",
+                                            args={"lines": ["press cmd+v", "press enter"]}))
+            await asyncio.wait_for(waiting.wait(), 1)
+            assert s.status == "Waiting for you" and not issued
+            await a._on_event(event)
+            reply = dict(confirm_id=confirmations[0], approved=True)
+            await s.receive(json.dumps(dict(type="confirm.reply", data=reply)))
+            await asyncio.wait_for(asyncio.gather(*a.tasks, return_exceptions=True), 1)
+            assert not s.pending and not issued and len(confirmations) == 1
+            assert s.status == "Paused" and s.live is a
+            assert not a.backend.results  # a cancelled tool result must not start another response
+            s.ring.push(Frame(jpeg(), 1280, 831, s.clock.now()))
+            new = (await a.tool_find("Search button"))["ref"]
+            assert old != new
+            assert (await a._resolve_line(f"click @{old}"))[1]
+        finally:
+            await s.close()
+
+    for cut_in in [LiveEvent("interrupted"), LiveEvent("activity", active=True)]:
+        asyncio.run(run(cut_in))
+
+
+def test_cut_in_while_finding_does_not_act_on_a_late_match():
+    async def run():
+        s, _ = local_session()
+        await s.live_start()
+        a = s.live
+        waiting, release, issued = asyncio.Event(), asyncio.Event(), []
+        original = a.resolver.find
+
+        async def late(target):
+            waiting.set()
+            try:
+                await release.wait()
+            except asyncio.CancelledError:
+                pass  # an already dispatched AX operation still returned
+            return await original(target)
+
+        async def act(lines):
+            issued.extend(lines)
+            return ["ok"]
+
+        a.resolver.find, s.live_act = late, act
+        try:
+            await a._on_event(LiveEvent("tool_call", call_id="stale", name="act",
+                                        args={"lines": ['click @"Search button"']}))
+            await asyncio.wait_for(waiting.wait(), 1)
+            await a._on_event(LiveEvent("interrupted"))
+            release.set()
+            await asyncio.gather(*a.tasks, return_exceptions=True)
+            assert not issued and not a.refs and not a.backend.results
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+
+
+def test_live_stop_and_interrupt_cancel_a_delegated_plan():
+    async def run(how):
+        s, _ = local_session()
+        await s.live_start()
+        a = s.live
+        started = asyncio.Event()
+
+        async def plan(brain, task):
+            started.set()
+            await asyncio.Event().wait()
+
+        s.plan = plan
+        try:
+            t = await a.tool_task("delegate", "Find the other app")
+            await asyncio.wait_for(started.wait(), 1)
+            if how == "end":
+                await s.live_stop()
+            elif how == "stop":
+                await a._on_event(LiveEvent("tool_call", call_id="stop", name="task", args={"op": "stop"}))
+                await asyncio.gather(*a.tasks, return_exceptions=True)
+                assert ("task", {"ok": True}) in a.backend.results
+            else:
+                await a._on_event(LiveEvent("interrupted"))
+            assert not s.stopping and s.job.cancelled()
+            assert s.current is None and t["task_id"] in s.stopped
+        finally:
+            await s.close()
+
+    for how in ("stop", "end", "cut-in"):
+        asyncio.run(run(how))
+
+
+def test_live_pause_ignores_late_tools_then_relocates_in_the_new_app():
+    async def run():
+        s, _ = local_session()
+        await s.live_start()
+        a = s.live
+        try:
+            await a._on_event(LiveEvent("transcript_in", text="等一下"))
+            await a._on_event(LiveEvent("transcript_in", text="我先看看"))
+            await a._on_event(LiveEvent("transcript_in", text="等一下我先看看。", final=True))
+            await a._on_event(LiveEvent("tool_call", call_id="late", name="act", args={"lines": ["press enter"]}))
+            assert not a.tasks and not a.backend.results
+            await a._on_event(LiveEvent("activity", active=True))
+            await a._on_event(LiveEvent("transcript_in", text="换一个", final=True))
+            s.ring.push(Frame(jpeg(), 1280, 831, s.clock.now()))
+            await a._on_event(LiveEvent("tool_call", call_id="next", name="find", args={"target": "Search button"}))
+            await asyncio.gather(*a.tasks)
+            ref = a.backend.results[0][1]["ref"]
+            # A fresh frame of another window invalidates both forms of pointer reference.
+            s.ring.push(Frame(jpeg(800, 600), 800, 600, s.clock.now()))
+            assert not (await a.tool_act(f"click @{ref}"))["ok"]
+            assert not (await a.tool_act("click 1200 567"))["ok"]
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+
+
+def test_live_backend_close_stops_the_active_turn():
+    async def run():
+        s, _ = local_session()
+        await s.live_start()
+        a = s.live
+        bus = a.backend.q
+        await a._on_event(LiveEvent("tool_call", call_id="one", name="act", args={"lines": ["wait 1000"]}))
+        await bus.put(LiveEvent("closed"))
+        await asyncio.wait_for(a.loops[0], 1)
+        assert s.live is None and a.closed and not a.working and not s.pending
+        await s.close()
+
+    asyncio.run(run())

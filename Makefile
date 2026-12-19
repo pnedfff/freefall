@@ -2,11 +2,13 @@
 PY := .venv/bin/python
 CLI := $(PY) -m freefall.cli
 
-.PHONY: app app-debug brain-only open brain doctor demo test test-python test-swift clean help
+.PHONY: app app-debug practice voice brain-only open brain doctor demo test test-python test-swift clean help
 
 help:
 	@echo "make app         Python brain + Freefall.app in one go (scripts/install.sh)"
 	@echo "make app-debug   same, with a faster debug build of the app"
+	@echo "make practice    build the separate offline Mac practice app (no Python)"
+	@echo "make voice       build Freefall Voice for Apple silicon (requires local llama.cpp and Qwen)"
 	@echo "make open        open app/build/Freefall.app"
 	@echo "make doctor      check permissions, keys and models, with fixes in plain words"
 	@echo "make demo        safe dry run in the terminal with the scripted demo model (no key)"
@@ -19,6 +21,12 @@ app:
 
 app-debug:
 	scripts/install.sh --debug
+
+practice:
+	app/scripts/practice.sh
+
+voice:
+	app/scripts/voice.sh
 
 brain-only:
 	scripts/install.sh --brain
