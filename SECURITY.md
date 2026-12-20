@@ -15,6 +15,15 @@ Please report privately to the maintainers (open a private security advisory on 
 - A Stage Manager thumbnail may justify reactivation only for one unambiguous, non-minimized window with its original process, window number and document identity. A thumbnail cannot authorize a target lookup or action. After activation the full-size window must pass the original geometry, sharing and document checks.
 - Only successful completion unwinds the queue automatically. A failed or cancelled detour waits for a decision. Stop, session end and leaving operate mode discard pending tasks.
 
+<a id="dialogue-218"></a>
+## Mac dialogue companion (随声·对话, build 218)
+
+- This separate menu app is a microphone and text bridge, not the desktop executor. It neither reads screen pixels nor injects input. Launching it or pairing the bridge does not start recording. The user starts a call or enrolment explicitly. Standby **still listens locally** for a double wake. Mute or hang up to close the microphone. Lock-related signals are not an infallible lock detector.
+- Pair only from a dedicated, trusted interactive terminal. The bridge uses per-user directories and named pipes, no HTTP server or API keys. Transcripts and timing events go to that terminal. The terminal, coding assistant or cloud provider may log them. The local pipes do not authenticate another process running as the same macOS user. Do not read out secrets or treat voice as permission to run commands.
+- Session titles are optional input from the caller. The app does not scan account histories. Choosing a different target previews it locally; the bridge does not forward messages to that target. Closing the bridge or losing the heartbeat ends the paired call.
+- Enrolment is local. Only explicit save stores a speaker template in the local Keychain under a separate service; raw enrolment audio is not saved. The app uses a preference to remember whether filtering is required. When enabled, the filter runs before transcription. Missing or unreadable required components must not silently turn filtering off. Nearby voices, overlap and replay can defeat speaker matching: it is not identity verification.
+- The public download is ad-hoc signed, not notarized. Model weights and Python environments are separate opt-in downloads. Review [installation and data flow](dialogue/README.md) and use only trusted local dependencies.
+
 ## Mac voice companion (随声, build 215)
 
 - This is a separate app identity, not an update to Freefall.app. On-demand Mandarin dictation and the Qwen3.5 text model run on the Mac. The child process is the installed Homebrew llama-server in offline mode on a private Unix socket, not a TCP listener. No API key, chat provider or connection to the Python brain is used.

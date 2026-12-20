@@ -8,6 +8,10 @@
 
 ## Freefall 中文版 · macOS / Windows
 
+**Mac 随声·对话 218 · 预发布版**　[下载 DMG](https://github.com/pnedfff/freefall/releases/download/v0.2.0-zh.9/Freefall-Dialogue-v0.2.0-zh.9-macOS-arm64.dmg) · [接通编程会话与登记声纹](dialogue/README.md) · [版本说明和校验值](https://github.com/pnedfff/freefall/releases/tag/v0.2.0-zh.9)
+
+想边说边改需求，用 **218 对话端**；想让电脑执行操作，用 **215 执行端**。两款应用独立运行。218 需要能持续读写本机交互终端的编程会话，点接通才开麦。普通话听写可先试，朗读和「只听我说」需要另装本机模型。Apple 芯片、macOS 26+，临时签名，未公证。
+
 **Mac 随声 215 · 预发布版**　[下载 DMG](https://github.com/pnedfff/freefall/releases/download/v0.2.0-zh.8/Freefall-Voice-v0.2.0-zh.8-macOS-arm64.dmg) · [安装与使用](#voice) · [版本说明和校验值](https://github.com/pnedfff/freefall/releases/tag/v0.2.0-zh.8)
 
 点一次麦克风，可以接着说、改口、打断。支持等待确认时临时插入其他任务，做完再回来。普通话在本机转写，由 Qwen3.5‑4B 规划操作或处理文字。仅适用于 **Apple 芯片、macOS 26+**。需另装 llama.cpp 并下载约 2.74 GB 模型。独立运行，不替换下方的 Freefall 填表版。
@@ -20,6 +24,7 @@ Mac 上可以用 **识屏练习** 找到练习窗口里的“搜索”。Windows
 
 | 平台 | 识别方式 | 从这里开始 |
 | --- | --- | --- |
+| 随声·对话 218 · macOS 26+，Apple 芯片 | 连续对话、打断、双呼唤醒，可选本机复听、朗读与声纹筛选 | [先接通一轮](dialogue/README.md) |
 | 随声 · macOS 26+，Apple 芯片 | 本机普通话听写 + Qwen3.5‑4B 文本模型 | [随声安装与试用](#voice) |
 | 经典版 · macOS 14+ | 普通话在设备端识别；连续会话优先读取辅助功能控件，必要时用 Apple Vision 识别目标窗口 | [Mac 安装与试用](#mac-quickstart) |
 | Windows 10/11 x64 | UI Automation 读取目标窗口的控件，普通话用系统语音识别 | [Windows 安装与使用](windows/README.md) |
